@@ -6,6 +6,7 @@ let isMinimized = localStorage.getItem('fpschallenge_panel_minimized') === 'true
 let lastClickTime = 0;
 let isScanning = false;
 let hasClickedReadyUp = false;
+let hasVotedLocation = false;
 
 // Fallback to 250ms if an unsupported value was stored previously
 if (![250, 350, 500].includes(clickIntervalMs)) {
@@ -88,6 +89,43 @@ function syncTabTitle() {
 }
 
 setInterval(syncTabTitle, 150);
+
+// --- Auto Server Location Voter (Dubai) ---
+function handleServerLocationVoting() {
+  const bodyText = document.body ? document.body.innerText : '';
+
+  // Only run if the modal is currently active on screen
+  if (!bodyText.includes('Location Voting')) {
+    hasVotedLocation = false;
+    return;
+  }
+
+  if (hasVotedLocation) return;
+
+  // Find clickable elements or cards inside the Location Voting modal
+  const candidates = document.querySelectorAll('button, div[role="button"], div.cursor-pointer, div');
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i];
+    if (el.closest('#aq-hud')) continue;
+
+    const txt = (el.innerText || '').trim();
+    
+    // Target Dubai location card specifically
+    if (txt.includes('Dubai, United Arab Emirates') || txt.includes('Dubai')) {
+      const clickTarget = el.closest('button, div[role="button"], div.cursor-pointer') || el;
+      if (clickTarget && clickTarget.offsetParent !== null) {
+        clickTarget.click();
+        hasVotedLocation = true;
+        updateHUDStatus('VOTED DUBAI', '#22c55e');
+        console.log('[AutoQueue] Successfully auto-voted for Dubai server.');
+        break;
+      }
+    }
+  }
+}
+
+// Check for Location Voting modal every 200ms
+setInterval(handleServerLocationVoting, 200);
 
 // --- Floating HUD UI with Viewport Clamping ---
 function createControlPanel() {
@@ -612,6 +650,7 @@ const observer = new MutationObserver((mutations) => {
   if (shouldRun) {
     createControlPanel();
     handleQueueAutomation();
+    handleServerLocationVoting();
   }
 });
 
