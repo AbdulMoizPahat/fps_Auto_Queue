@@ -271,7 +271,7 @@ function updateHUDStatus(text, color) {
   }
 }
 
-// --- High-Performance Automation Engine ---
+// --- Automation Engine ---
 function handleQueueAutomation() {
   if (isScanning || !isBotEnabled) {
     if (!isBotEnabled) updateHUDStatus('PAUSED', '#ef4444');
@@ -281,10 +281,27 @@ function handleQueueAutomation() {
   isScanning = true;
 
   try {
-    // 1. Check for READY UP button first (scoped query, very fast)
-    const readyButtons = document.querySelectorAll('button, div[role="button"]');
-    for (let i = 0; i < readyButtons.length; i++) {
-      const el = readyButtons[i];
+    const clickableElements = document.querySelectorAll('button, div[role="button"], a');
+
+    // 1. MATCH PAGE ACTION: Check for "REJOIN QUEUE" button
+    for (let i = 0; i < clickableElements.length; i++) {
+      const el = clickableElements[i];
+      if (el.closest('#aq-hud')) continue;
+
+      const txt = (el.textContent || '').trim().toUpperCase();
+      if (txt.includes('REJOIN QUEUE')) {
+        if (el.offsetParent !== null && !el.disabled) {
+          updateHUDStatus('REJOINING QUEUE...', '#22c55e');
+          el.click();
+          isScanning = false;
+          return;
+        }
+      }
+    }
+
+    // 2. MODAL ACTION: Check for "READY UP" modal
+    for (let i = 0; i < clickableElements.length; i++) {
+      const el = clickableElements[i];
       if (el.closest('#aq-hud')) continue;
       
       const txt = el.textContent || '';
@@ -298,8 +315,7 @@ function handleQueueAutomation() {
       }
     }
 
-    // 2. Check if already waiting in queue
-    // Fast string check on queue control area instead of whole page
+    // 3. QUEUE PAGE STATUS: Check if already waiting in queue
     const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
     if (queueArea.textContent.includes('Cancel Search')) {
       updateHUDStatus('IN QUEUE', '#38bdf8');
@@ -307,15 +323,15 @@ function handleQueueAutomation() {
       return;
     }
 
-    // 3. Trigger Play Button (rate limited by user-selected clickIntervalMs)
+    // 4. QUEUE PAGE ACTION: Trigger Play Button
     const now = Date.now();
     if (now - lastClickTime < clickIntervalMs) {
       isScanning = false;
       return;
     }
 
-    for (let i = 0; i < readyButtons.length; i++) {
-      const el = readyButtons[i];
+    for (let i = 0; i < clickableElements.length; i++) {
+      const el = clickableElements[i];
       if (el.closest('#aq-hud') || el.closest('header') || el.closest('nav')) continue;
 
       const txt = (el.textContent || '').trim().toUpperCase();
@@ -333,7 +349,7 @@ function handleQueueAutomation() {
   }
 }
 
-// --- Non-Blocking Lifecycle ---
+// --- Initialization ---
 function init() {
   createControlPanel();
 }
@@ -344,11 +360,9 @@ if (document.readyState === 'loading') {
   init();
 }
 
-// Low-overhead MutationObserver: Only watches DOM additions, ignores self-changes
 const observer = new MutationObserver((mutations) => {
   let shouldRun = false;
   for (let i = 0; i < mutations.length; i++) {
-    // Ignore mutations triggered by the HUD itself
     if (mutations[i].target && mutations[i].target.closest && mutations[i].target.closest('#aq-hud')) {
       continue;
     }
@@ -367,5 +381,4 @@ observer.observe(document.body, {
   subtree: true
 });
 
-// Smooth 150ms interval that will never hang the browser
 setInterval(handleQueueAutomation, 150);
