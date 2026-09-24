@@ -94,7 +94,6 @@ setInterval(syncTabTitle, 150);
 function handleServerLocationVoting() {
   const bodyText = document.body ? document.body.innerText : '';
 
-  // Only run if the modal is currently active on screen
   if (!bodyText.includes('Location Voting')) {
     hasVotedLocation = false;
     return;
@@ -102,15 +101,12 @@ function handleServerLocationVoting() {
 
   if (hasVotedLocation) return;
 
-  // Find clickable elements or cards inside the Location Voting modal
   const candidates = document.querySelectorAll('button, div[role="button"], div.cursor-pointer, div');
   for (let i = 0; i < candidates.length; i++) {
     const el = candidates[i];
     if (el.closest('#aq-hud')) continue;
 
     const txt = (el.innerText || '').trim();
-    
-    // Target Dubai location card specifically
     if (txt.includes('Dubai, United Arab Emirates') || txt.includes('Dubai')) {
       const clickTarget = el.closest('button, div[role="button"], div.cursor-pointer') || el;
       if (clickTarget && clickTarget.offsetParent !== null) {
@@ -124,7 +120,6 @@ function handleServerLocationVoting() {
   }
 }
 
-// Check for Location Voting modal every 200ms
 setInterval(handleServerLocationVoting, 200);
 
 // --- Floating HUD UI with Viewport Clamping ---
@@ -516,11 +511,11 @@ function updateHUDStatus(text, color) {
   }
 }
 
-// --- Automation Engine ---
+// --- Automation Engine (Strictly for Main Queue Page & Ready-Up) ---
 function handleQueueAutomation() {
   const pageText = document.body ? document.body.innerText : '';
 
-  // 1. Safety Check: In match
+  // 1. Safety Check: If active match warning appears, pause
   if (pageText.includes('You have a game in progress') || pageText.includes('game in progress')) {
     if (isBotEnabled) {
       pauseBot('IN MATCH (PAUSED)');
@@ -528,7 +523,7 @@ function handleQueueAutomation() {
     return;
   }
 
-  // 2. Safety Check: User manually left the queue
+  // 2. Safety Check: If user manually canceled or left queue, pause
   if (pageText.includes('You have left the queue')) {
     if (isBotEnabled) {
       pauseBot('LEFT QUEUE (PAUSED)');
@@ -545,23 +540,7 @@ function handleQueueAutomation() {
   try {
     const clickableElements = document.querySelectorAll('button, div[role="button"], a');
 
-    // 3. Match Page Action: Rejoin Queue
-    for (let i = 0; i < clickableElements.length; i++) {
-      const el = clickableElements[i];
-      if (el.closest('#aq-hud')) continue;
-
-      const txt = (el.textContent || '').trim().toUpperCase();
-      if (txt.includes('REJOIN QUEUE')) {
-        if (el.offsetParent !== null && !el.disabled) {
-          updateHUDStatus('REJOINING QUEUE...', '#22c55e');
-          el.click();
-          isScanning = false;
-          return;
-        }
-      }
-    }
-
-    // 4. Modal Action: Ready Up (Single-Click Lock)
+    // 3. Modal Action: Ready Up (Single-Click Lock)
     let foundReadyModal = false;
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
@@ -592,7 +571,7 @@ function handleQueueAutomation() {
       hasClickedReadyUp = false;
     }
 
-    // 5. Queue Status: Pause clicking if already inside queue
+    // 4. Queue Status: Pause clicking if already inside queue
     const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
     if (queueArea.textContent.includes('Cancel Search')) {
       updateHUDStatus('IN QUEUE', '#38bdf8');
@@ -600,7 +579,7 @@ function handleQueueAutomation() {
       return;
     }
 
-    // 6. Trigger Play Button
+    // 5. Queue Page Action: Click Play Button only on the queue page
     const now = Date.now();
     if (now - lastClickTime < clickIntervalMs) {
       isScanning = false;
