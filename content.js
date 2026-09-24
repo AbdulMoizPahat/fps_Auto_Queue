@@ -1,78 +1,371 @@
-let enabled = true;
-let delay = 500;
-let intervalId = null;
+// --- State & Storage ---
+let isBotEnabled = localStorage.getItem('fpschallenge_autoqueue_enabled') !== 'false';
+let clickIntervalMs = parseInt(localStorage.getItem('fpschallenge_queue_delay') || '250', 10);
+let isMinimized = localStorage.getItem('fpschallenge_panel_minimized') === 'true';
+let lastClickTime = 0;
+let isScanning = false;
 
-function startBot() {
-    if (intervalId) return;
-    console.log("FPS Auto-Join Started (Persistent Mode)...");
-    
-    intervalId = setInterval(() => {
-        if (!enabled) return;
+// --- Floating HUD UI ---
+function createControlPanel() {
+  if (document.getElementById('aq-hud')) return;
 
-        // 1. Check if we are ALREADY in the queue (Look for "Cancel Search")
-        // If "Cancel Search" exists, we do nothing and wait for the next cycle
-        const isSearching = [...document.querySelectorAll("button, div, span")]
-            .some(el => el.innerText.includes("Cancel Search"));
+  const hud = document.createElement('div');
+  hud.id = 'aq-hud';
+  hud.style.position = 'fixed';
+  hud.style.bottom = '24px';
+  hud.style.right = '24px';
+  hud.style.zIndex = '9999999';
+  hud.style.width = '240px';
+  hud.style.backgroundColor = 'rgba(13, 17, 23, 0.94)';
+  hud.style.backdropFilter = 'blur(12px)';
+  hud.style.border = '1px solid rgba(56, 189, 248, 0.25)';
+  hud.style.borderRadius = '12px';
+  hud.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.75), 0 0 15px rgba(56, 189, 248, 0.1)';
+  hud.style.fontFamily = 'Inter, -apple-system, system-ui, sans-serif';
+  hud.style.color = '#e2e8f0';
+  hud.style.userSelect = 'none';
+  hud.style.overflow = 'hidden';
 
-        if (isSearching) {
-            // We are in queue, so we just wait. 
-            // We don't stop the interval, so it checks again in 500ms.
-            return; 
-        }
+  // Drag logic
+  let isDragging = false;
+  let offsetX = 0, offsetY = 0;
 
-        // 2. If not in queue, look for the matchmaking button
-        // We target the main area and ignore the top navigation bar
-        const mainContent = document.querySelector('main') || document.querySelector('.content') || document.body;
-        const buttons = mainContent.querySelectorAll("button, .btn, div[role='button'], span");
-        
-        let playButton = null;
+  const header = document.createElement('div');
+  header.style.display = 'flex';
+  header.style.alignItems = 'center';
+  header.style.justifyContent = 'space-between';
+  header.style.padding = '10px 14px';
+  header.style.backgroundColor = 'rgba(255, 255, 255, 0.03)';
+  header.style.borderBottom = '1px solid rgba(255, 255, 255, 0.08)';
+  header.style.cursor = 'grab';
 
-        for (let btn of buttons) {
-            const text = btn.innerText ? btn.innerText.trim().toUpperCase() : "";
-            
-            if (text === "+ PLAY" || text === "PLAY") {
-                // Ignore the top navigation links
-                if (btn.closest('nav') || btn.closest('header')) continue;
-                
-                // Get the actual clickable element if it's a nested span
-                playButton = btn.closest('button') || btn;
-                break;
-            }
-        }
-        
-        if (playButton) {
-            console.log("Match ended or queue missed. Clicking + Play...");
-            playButton.click();
-            // Trigger extra events to ensure the site registers the click
-            playButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-            playButton.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-        }
-    }, delay);
+  const titleGroup = document.createElement('div');
+  titleGroup.style.display = 'flex';
+  titleGroup.style.alignItems = 'center';
+  titleGroup.style.gap = '8px';
+
+  const pulseDot = document.createElement('div');
+  pulseDot.id = 'aq-pulse-dot';
+  pulseDot.style.width = '8px';
+  pulseDot.style.height = '8px';
+  pulseDot.style.borderRadius = '50%';
+  pulseDot.style.backgroundColor = isBotEnabled ? '#22c55e' : '#ef4444';
+  pulseDot.style.boxShadow = isBotEnabled ? '0 0 8px #22c55e' : '0 0 8px #ef4444';
+
+  const title = document.createElement('span');
+  title.innerText = 'AUTO-QUEUE';
+  title.style.fontSize = '11px';
+  title.style.fontWeight = '800';
+  title.style.letterSpacing = '1px';
+  title.style.color = '#38bdf8';
+
+  titleGroup.appendChild(pulseDot);
+  titleGroup.appendChild(title);
+
+  const minBtn = document.createElement('button');
+  minBtn.innerText = isMinimized ? '+' : '−';
+  minBtn.style.background = 'none';
+  minBtn.style.border = 'none';
+  minBtn.style.color = '#94a3b8';
+  minBtn.style.cursor = 'pointer';
+  minBtn.style.fontSize = '14px';
+  minBtn.style.fontWeight = 'bold';
+  minBtn.style.padding = '0 4px';
+  minBtn.style.lineHeight = '1';
+
+  header.appendChild(titleGroup);
+  header.appendChild(minBtn);
+
+  header.addEventListener('mousedown', (e) => {
+    if (e.target === minBtn) return;
+    isDragging = true;
+    header.style.cursor = 'grabbing';
+    const rect = hud.getBoundingClientRect();
+    offsetX = e.clientX - rect.left;
+    offsetY = e.clientY - rect.top;
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!isDragging) return;
+    hud.style.left = `${e.clientX - offsetX}px`;
+    hud.style.top = `${e.clientY - offsetY}px`;
+    hud.style.bottom = 'auto';
+    hud.style.right = 'auto';
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (isDragging) {
+      isDragging = false;
+      header.style.cursor = 'grab';
+    }
+  });
+
+  const body = document.createElement('div');
+  body.id = 'aq-body';
+  body.style.padding = '12px 14px';
+  body.style.display = isMinimized ? 'none' : 'flex';
+  body.style.flexDirection = 'column';
+  body.style.gap = '12px';
+
+  minBtn.addEventListener('click', () => {
+    isMinimized = !isMinimized;
+    localStorage.setItem('fpschallenge_panel_minimized', isMinimized);
+    body.style.display = isMinimized ? 'none' : 'flex';
+    minBtn.innerText = isMinimized ? '+' : '−';
+  });
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.id = 'aq-toggle-btn';
+  toggleBtn.style.width = '100%';
+  toggleBtn.style.padding = '9px 0';
+  toggleBtn.style.fontSize = '11px';
+  toggleBtn.style.fontWeight = '700';
+  toggleBtn.style.letterSpacing = '0.5px';
+  toggleBtn.style.border = 'none';
+  toggleBtn.style.borderRadius = '8px';
+  toggleBtn.style.cursor = 'pointer';
+
+  function renderToggleState() {
+    if (isBotEnabled) {
+      toggleBtn.innerText = 'ONLINE / READY';
+      toggleBtn.style.background = 'linear-gradient(135deg, #15803d, #16a34a)';
+      toggleBtn.style.color = '#ffffff';
+      toggleBtn.style.boxShadow = '0 0 12px rgba(34, 197, 94, 0.35)';
+      pulseDot.style.backgroundColor = '#22c55e';
+      pulseDot.style.boxShadow = '0 0 8px #22c55e';
+    } else {
+      toggleBtn.innerText = 'OFFLINE / PAUSED';
+      toggleBtn.style.background = 'linear-gradient(135deg, #991b1b, #dc2626)';
+      toggleBtn.style.color = '#ffffff';
+      toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.35)';
+      pulseDot.style.backgroundColor = '#ef4444';
+      pulseDot.style.boxShadow = '0 0 8px #ef4444';
+    }
+  }
+
+  toggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isBotEnabled = !isBotEnabled;
+    localStorage.setItem('fpschallenge_autoqueue_enabled', isBotEnabled);
+    renderToggleState();
+  });
+  renderToggleState();
+
+  const delaySection = document.createElement('div');
+  delaySection.style.display = 'flex';
+  delaySection.style.flexDirection = 'column';
+  delaySection.style.gap = '6px';
+
+  const labelRow = document.createElement('div');
+  labelRow.style.display = 'flex';
+  labelRow.style.justifyContent = 'space-between';
+  labelRow.style.alignItems = 'center';
+
+  const delayLabel = document.createElement('span');
+  delayLabel.innerText = 'CLICK SPEED';
+  delayLabel.style.fontSize = '10px';
+  delayLabel.style.fontWeight = '700';
+  delayLabel.style.color = '#64748b';
+
+  const numberInput = document.createElement('input');
+  numberInput.type = 'number';
+  numberInput.min = '50';
+  numberInput.max = '3000';
+  numberInput.step = '25';
+  numberInput.value = clickIntervalMs;
+  numberInput.style.width = '55px';
+  numberInput.style.padding = '2px 4px';
+  numberInput.style.fontSize = '11px';
+  numberInput.style.fontFamily = 'monospace';
+  numberInput.style.textAlign = 'right';
+  numberInput.style.backgroundColor = 'rgba(0, 0, 0, 0.4)';
+  numberInput.style.border = '1px solid rgba(255, 255, 255, 0.1)';
+  numberInput.style.borderRadius = '4px';
+  numberInput.style.color = '#38bdf8';
+  numberInput.style.outline = 'none';
+
+  labelRow.appendChild(delayLabel);
+  labelRow.appendChild(numberInput);
+
+  const slider = document.createElement('input');
+  slider.type = 'range';
+  slider.min = '50';
+  slider.max = '1500';
+  slider.step = '25';
+  slider.value = clickIntervalMs;
+  slider.style.width = '100%';
+  slider.style.accentColor = '#38bdf8';
+  slider.style.cursor = 'pointer';
+
+  function updateDelay(val) {
+    clickIntervalMs = Math.max(50, parseInt(val, 10) || 250);
+    slider.value = clickIntervalMs;
+    numberInput.value = clickIntervalMs;
+    localStorage.setItem('fpschallenge_queue_delay', clickIntervalMs);
+  }
+
+  slider.addEventListener('input', (e) => updateDelay(e.target.value));
+  numberInput.addEventListener('change', (e) => updateDelay(e.target.value));
+
+  const presetRow = document.createElement('div');
+  presetRow.style.display = 'grid';
+  presetRow.style.gridTemplateColumns = 'repeat(4, 1fr)';
+  presetRow.style.gap = '4px';
+
+  const presets = [100, 250, 500, 1000];
+  presets.forEach((ms) => {
+    const pill = document.createElement('button');
+    pill.innerText = `${ms}ms`;
+    pill.style.padding = '4px 0';
+    pill.style.fontSize = '9px';
+    pill.style.fontWeight = '600';
+    pill.style.color = '#94a3b8';
+    pill.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
+    pill.style.border = '1px solid rgba(255, 255, 255, 0.08)';
+    pill.style.borderRadius = '4px';
+    pill.style.cursor = 'pointer';
+    pill.addEventListener('click', () => updateDelay(ms));
+    presetRow.appendChild(pill);
+  });
+
+  const statusRow = document.createElement('div');
+  statusRow.style.display = 'flex';
+  statusRow.style.alignItems = 'center';
+  statusRow.style.justifyContent = 'space-between';
+  statusRow.style.paddingTop = '4px';
+  statusRow.style.borderTop = '1px solid rgba(255, 255, 255, 0.05)';
+  statusRow.style.fontSize = '9px';
+  statusRow.style.color = '#64748b';
+
+  const statusLabel = document.createElement('span');
+  statusLabel.innerText = 'STATUS';
+
+  const statusVal = document.createElement('span');
+  statusVal.id = 'aq-status-val';
+  statusVal.innerText = 'STANDBY';
+  statusVal.style.color = '#94a3b8';
+  statusVal.style.fontWeight = 'bold';
+
+  statusRow.appendChild(statusLabel);
+  statusRow.appendChild(statusVal);
+
+  delaySection.appendChild(labelRow);
+  delaySection.appendChild(slider);
+  delaySection.appendChild(presetRow);
+
+  body.appendChild(toggleBtn);
+  body.appendChild(delaySection);
+  body.appendChild(statusRow);
+
+  hud.appendChild(header);
+  hud.appendChild(body);
+
+  document.body.appendChild(hud);
 }
 
-function stopBot() {
-    if (intervalId) {
-        clearInterval(intervalId);
-        intervalId = null;
-    }
+function updateHUDStatus(text, color) {
+  const el = document.getElementById('aq-status-val');
+  if (el && el.innerText !== text) {
+    el.innerText = text;
+    el.style.color = color;
+  }
 }
 
-// Initial configuration fetch
-chrome.storage.local.get(["enabled", "delay"], res => {
-    enabled = res.enabled ?? true;
-    delay = res.delay ?? 500;
-    if (enabled) startBot();
+// --- High-Performance Automation Engine ---
+function handleQueueAutomation() {
+  if (isScanning || !isBotEnabled) {
+    if (!isBotEnabled) updateHUDStatus('PAUSED', '#ef4444');
+    return;
+  }
+
+  isScanning = true;
+
+  try {
+    // 1. Check for READY UP button first (scoped query, very fast)
+    const readyButtons = document.querySelectorAll('button, div[role="button"]');
+    for (let i = 0; i < readyButtons.length; i++) {
+      const el = readyButtons[i];
+      if (el.closest('#aq-hud')) continue;
+      
+      const txt = el.textContent || '';
+      if (txt.includes('READY UP')) {
+        if (el.offsetParent !== null && !el.disabled) {
+          updateHUDStatus('ACCEPTING MATCH...', '#22c55e');
+          el.click();
+          isScanning = false;
+          return;
+        }
+      }
+    }
+
+    // 2. Check if already waiting in queue
+    // Fast string check on queue control area instead of whole page
+    const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
+    if (queueArea.textContent.includes('Cancel Search')) {
+      updateHUDStatus('IN QUEUE', '#38bdf8');
+      isScanning = false;
+      return;
+    }
+
+    // 3. Trigger Play Button (rate limited by user-selected clickIntervalMs)
+    const now = Date.now();
+    if (now - lastClickTime < clickIntervalMs) {
+      isScanning = false;
+      return;
+    }
+
+    for (let i = 0; i < readyButtons.length; i++) {
+      const el = readyButtons[i];
+      if (el.closest('#aq-hud') || el.closest('header') || el.closest('nav')) continue;
+
+      const txt = (el.textContent || '').trim().toUpperCase();
+      if (txt === '+ PLAY' || txt === 'PLAY') {
+        if (el.offsetParent !== null && !el.disabled) {
+          updateHUDStatus('JOINING QUEUE...', '#eab308');
+          el.click();
+          lastClickTime = now;
+          break;
+        }
+      }
+    }
+  } finally {
+    isScanning = false;
+  }
+}
+
+// --- Non-Blocking Lifecycle ---
+function init() {
+  createControlPanel();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
+
+// Low-overhead MutationObserver: Only watches DOM additions, ignores self-changes
+const observer = new MutationObserver((mutations) => {
+  let shouldRun = false;
+  for (let i = 0; i < mutations.length; i++) {
+    // Ignore mutations triggered by the HUD itself
+    if (mutations[i].target && mutations[i].target.closest && mutations[i].target.closest('#aq-hud')) {
+      continue;
+    }
+    shouldRun = true;
+    break;
+  }
+
+  if (shouldRun) {
+    createControlPanel();
+    handleQueueAutomation();
+  }
 });
 
-// Listener for manual ON/OFF toggle from your popup
-chrome.storage.onChanged.addListener((changes) => {
-    if (changes.enabled) {
-        enabled = changes.enabled.newValue;
-        enabled ? startBot() : stopBot();
-    }
-    if (changes.delay) {
-        delay = changes.delay.newValue;
-        stopBot();
-        if (enabled) startBot();
-    }
+observer.observe(document.body, {
+  childList: true,
+  subtree: true
 });
+
+// Smooth 150ms interval that will never hang the browser
+setInterval(handleQueueAutomation, 150);
