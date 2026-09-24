@@ -306,14 +306,14 @@ function createControlPanel() {
 
   renderToggleState = function() {
     if (isBotEnabled) {
-      toggleBtn.innerText = '⚡ ONLINE / READY';
+      toggleBtn.innerText = 'ONLINE / READY';
       toggleBtn.style.background = 'linear-gradient(135deg, #15803d, #16a34a)';
       toggleBtn.style.color = '#ffffff';
       toggleBtn.style.boxShadow = '0 0 12px rgba(34, 197, 94, 0.4)';
       pulseDot.style.backgroundColor = '#22c55e';
       pulseDot.style.boxShadow = '0 0 10px #22c55e';
     } else {
-      toggleBtn.innerText = '⏸️ OFFLINE / PAUSED';
+      toggleBtn.innerText = 'OFFLINE / PAUSED';
       toggleBtn.style.background = 'linear-gradient(135deg, #991b1b, #dc2626)';
       toggleBtn.style.color = '#ffffff';
       toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.4)';
