@@ -1,9 +1,25 @@
 // --- State & Storage ---
 let isBotEnabled = localStorage.getItem('fpschallenge_autoqueue_enabled') !== 'false';
+let isAutoReadyEnabled = localStorage.getItem('fpschallenge_autoready_enabled') !== 'false';
 let clickIntervalMs = parseInt(localStorage.getItem('fpschallenge_queue_delay') || '250', 10);
 let isMinimized = localStorage.getItem('fpschallenge_panel_minimized') === 'true';
 let lastClickTime = 0;
 let isScanning = false;
+let hasClickedReadyUp = false;
+
+// Function to programmatically pause the bot and refresh UI
+function pauseBot(reasonText) {
+  isBotEnabled = false;
+  localStorage.setItem('fpschallenge_autoqueue_enabled', 'false');
+  if (typeof renderToggleState === 'function') {
+    renderToggleState();
+  }
+  updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
+  console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
+}
+
+// Global reference for updating toggle UI from anywhere
+let renderToggleState = null;
 
 // --- Floating HUD UI ---
 function createControlPanel() {
@@ -105,7 +121,7 @@ function createControlPanel() {
   body.style.padding = '12px 14px';
   body.style.display = isMinimized ? 'none' : 'flex';
   body.style.flexDirection = 'column';
-  body.style.gap = '12px';
+  body.style.gap = '10px';
 
   minBtn.addEventListener('click', () => {
     isMinimized = !isMinimized;
@@ -114,7 +130,7 @@ function createControlPanel() {
     minBtn.innerText = isMinimized ? '+' : '−';
   });
 
-  // Toggle Button
+  // Main Toggle Button
   const toggleBtn = document.createElement('button');
   toggleBtn.id = 'aq-toggle-btn';
   toggleBtn.style.width = '100%';
@@ -127,37 +143,89 @@ function createControlPanel() {
   toggleBtn.style.cursor = 'pointer';
   toggleBtn.style.transition = 'all 0.2s ease';
 
-  function renderToggleState() {
+  renderToggleState = function() {
     if (isBotEnabled) {
-      toggleBtn.innerText = 'ONLINE / READY';
+      toggleBtn.innerText = '⚡ ONLINE / READY';
       toggleBtn.style.background = 'linear-gradient(135deg, #15803d, #16a34a)';
       toggleBtn.style.color = '#ffffff';
       toggleBtn.style.boxShadow = '0 0 12px rgba(34, 197, 94, 0.4)';
       pulseDot.style.backgroundColor = '#22c55e';
       pulseDot.style.boxShadow = '0 0 10px #22c55e';
     } else {
-      toggleBtn.innerText = 'OFFLINE / PAUSED';
+      toggleBtn.innerText = '⏸️ OFFLINE / PAUSED';
       toggleBtn.style.background = 'linear-gradient(135deg, #991b1b, #dc2626)';
       toggleBtn.style.color = '#ffffff';
       toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.4)';
       pulseDot.style.backgroundColor = '#ef4444';
       pulseDot.style.boxShadow = '0 0 10px #ef4444';
     }
-  }
+  };
 
   toggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     isBotEnabled = !isBotEnabled;
     localStorage.setItem('fpschallenge_autoqueue_enabled', isBotEnabled);
     renderToggleState();
+    if (isBotEnabled) {
+      updateHUDStatus('STANDBY', '#94a3b8');
+    }
   });
   renderToggleState();
 
-  // Speed Delay Selection Section
+  // Auto Ready-Up Option
+  const readyRow = document.createElement('div');
+  readyRow.style.display = 'flex';
+  readyRow.style.alignItems = 'center';
+  readyRow.style.justifyContent = 'space-between';
+  readyRow.style.padding = '7px 10px';
+  readyRow.style.backgroundColor = 'rgba(255, 255, 255, 0.04)';
+  readyRow.style.borderRadius = '6px';
+  readyRow.style.border = '1px solid rgba(255, 255, 255, 0.08)';
+  readyRow.style.cursor = 'pointer';
+
+  const readyLabel = document.createElement('span');
+  readyLabel.innerText = 'AUTO READY-UP';
+  readyLabel.style.fontSize = '10px';
+  readyLabel.style.fontWeight = '700';
+  readyLabel.style.letterSpacing = '0.5px';
+  readyLabel.style.color = '#cbd5e1';
+
+  const readyBadge = document.createElement('span');
+  readyBadge.style.fontSize = '10px';
+  readyBadge.style.fontWeight = '800';
+  readyBadge.style.padding = '2px 8px';
+  readyBadge.style.borderRadius = '4px';
+
+  function renderReadyState() {
+    if (isAutoReadyEnabled) {
+      readyBadge.innerText = 'ON';
+      readyBadge.style.backgroundColor = 'rgba(34, 197, 94, 0.2)';
+      readyBadge.style.color = '#4ade80';
+      readyBadge.style.border = '1px solid rgba(34, 197, 94, 0.4)';
+    } else {
+      readyBadge.innerText = 'MANUAL';
+      readyBadge.style.backgroundColor = 'rgba(148, 163, 184, 0.15)';
+      readyBadge.style.color = '#94a3b8';
+      readyBadge.style.border = '1px solid rgba(148, 163, 184, 0.3)';
+    }
+  }
+
+  readyRow.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isAutoReadyEnabled = !isAutoReadyEnabled;
+    localStorage.setItem('fpschallenge_autoready_enabled', isAutoReadyEnabled);
+    renderReadyState();
+  });
+  renderReadyState();
+
+  readyRow.appendChild(readyLabel);
+  readyRow.appendChild(readyBadge);
+
+  // Speed Delay Grid
   const delaySection = document.createElement('div');
   delaySection.style.display = 'flex';
   delaySection.style.flexDirection = 'column';
-  delaySection.style.gap = '8px';
+  delaySection.style.gap = '6px';
 
   const delayHeader = document.createElement('div');
   delayHeader.style.display = 'flex';
@@ -182,7 +250,6 @@ function createControlPanel() {
   delayHeader.appendChild(delayTitle);
   delayHeader.appendChild(activeLabel);
 
-  // Big, Clear Speed Buttons Grid
   const btnGrid = document.createElement('div');
   btnGrid.style.display = 'grid';
   btnGrid.style.gridTemplateColumns = 'repeat(4, 1fr)';
@@ -198,13 +265,11 @@ function createControlPanel() {
 
     pillButtons.forEach(({ btn, val }) => {
       if (val === ms) {
-        // Highlight active button
         btn.style.backgroundColor = 'rgba(56, 189, 248, 0.2)';
         btn.style.borderColor = '#38bdf8';
         btn.style.color = '#ffffff';
         btn.style.boxShadow = '0 0 8px rgba(56, 189, 248, 0.4)';
       } else {
-        // Reset inactive buttons
         btn.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
         btn.style.borderColor = 'rgba(255, 255, 255, 0.12)';
         btn.style.color = '#94a3b8';
@@ -222,7 +287,6 @@ function createControlPanel() {
     pill.style.borderRadius = '6px';
     pill.style.border = '1px solid';
     pill.style.cursor = 'pointer';
-    pill.style.transition = 'all 0.15s ease';
 
     pill.addEventListener('click', () => updateActiveSpeed(ms));
 
@@ -251,14 +315,15 @@ function createControlPanel() {
 
   const statusVal = document.createElement('span');
   statusVal.id = 'aq-status-val';
-  statusVal.innerText = 'STANDBY';
-  statusVal.style.color = '#94a3b8';
+  statusVal.innerText = isBotEnabled ? 'STANDBY' : 'PAUSED';
+  statusVal.style.color = isBotEnabled ? '#94a3b8' : '#ef4444';
   statusVal.style.fontWeight = '800';
 
   statusRow.appendChild(statusLabel);
   statusRow.appendChild(statusVal);
 
   body.appendChild(toggleBtn);
+  body.appendChild(readyRow);
   body.appendChild(delaySection);
   body.appendChild(statusRow);
 
@@ -278,17 +343,27 @@ function updateHUDStatus(text, color) {
 
 // --- High-Performance Automation Engine ---
 function handleQueueAutomation() {
-  if (isScanning || !isBotEnabled) {
-    if (!isBotEnabled) updateHUDStatus('PAUSED', '#ef4444');
+  // 1. SAFETY SCAN: Check if the site alerts that we have an active game
+  const pageText = document.body ? document.body.innerText : '';
+  if (pageText.includes('You have a game in progress') || pageText.includes('game in progress')) {
+    if (isBotEnabled) {
+      pauseBot('IN MATCH (PAUSED)');
+    }
     return;
   }
 
+  // If paused by user or auto-paused by the safety check above, abort
+  if (!isBotEnabled) {
+    return;
+  }
+
+  if (isScanning) return;
   isScanning = true;
 
   try {
     const clickableElements = document.querySelectorAll('button, div[role="button"], a');
 
-    // 1. MATCH PAGE ACTION: Check for "REJOIN QUEUE" button
+    // 2. MATCH PAGE ACTION: Check for "REJOIN QUEUE" button
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
       if (el.closest('#aq-hud')) continue;
@@ -304,23 +379,38 @@ function handleQueueAutomation() {
       }
     }
 
-    // 2. MODAL ACTION: Check for "READY UP" modal
+    // 3. MODAL ACTION: Check for "READY UP" modal
+    let foundReadyModal = false;
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
       if (el.closest('#aq-hud')) continue;
       
-      const txt = el.textContent || '';
+      const txt = (el.textContent || '').trim().toUpperCase();
       if (txt.includes('READY UP')) {
-        if (el.offsetParent !== null && !el.disabled) {
-          updateHUDStatus('ACCEPTING MATCH...', '#22c55e');
-          el.click();
+        foundReadyModal = true;
+
+        if (isAutoReadyEnabled) {
+          if (!hasClickedReadyUp) {
+            if (el.offsetParent !== null && !el.disabled) {
+              updateHUDStatus('READIED UP', '#22c55e');
+              el.click();
+              hasClickedReadyUp = true;
+              console.log('[AutoQueue] Clicked Ready Up once.');
+            }
+          } else {
+            updateHUDStatus('WAITING ON PLAYERS', '#38bdf8');
+          }
           isScanning = false;
           return;
         }
       }
     }
 
-    // 3. QUEUE PAGE STATUS: Check if already waiting in queue
+    if (!foundReadyModal) {
+      hasClickedReadyUp = false;
+    }
+
+    // 4. QUEUE PAGE STATUS: Check if already waiting in queue
     const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
     if (queueArea.textContent.includes('Cancel Search')) {
       updateHUDStatus('IN QUEUE', '#38bdf8');
@@ -328,7 +418,7 @@ function handleQueueAutomation() {
       return;
     }
 
-    // 4. QUEUE PAGE ACTION: Trigger Play Button
+    // 5. QUEUE PAGE ACTION: Trigger Play Button
     const now = Date.now();
     if (now - lastClickTime < clickIntervalMs) {
       isScanning = false;
