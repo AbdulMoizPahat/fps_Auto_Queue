@@ -7,6 +7,12 @@ let lastClickTime = 0;
 let isScanning = false;
 let hasClickedReadyUp = false;
 
+// Fallback to 250ms if an unsupported value was stored previously
+if (![250, 350, 500].includes(clickIntervalMs)) {
+  clickIntervalMs = 250;
+  localStorage.setItem('fpschallenge_queue_delay', '250');
+}
+
 let renderToggleState = null;
 const baseTitle = 'FPSChallenge';
 let currentDesiredTitle = '';
@@ -32,7 +38,6 @@ function setForcedTitle(newTitle) {
   }
 }
 
-// Watch <title> tag mutations: if React tries to revert it, lock it back instantly
 function initTitleLock() {
   const titleEl = document.querySelector('title');
   if (!titleEl) {
@@ -53,7 +58,7 @@ function initTitleLock() {
 }
 initTitleLock();
 
-// --- Title Logic ---
+// --- Live Tab Title Queue Counter ---
 function syncTabTitle() {
   const currentPath = window.location.pathname;
 
@@ -69,7 +74,7 @@ function syncTabTitle() {
     return;
   }
 
-  // 3. Queue Page State: Extract from the exact span.tabular-nums found in your test
+  // 3. Queue Page State: Extract from tabular-nums
   const spans = document.querySelectorAll('span.tabular-nums');
   if (spans.length >= 2) {
     const queueVal = (spans[1].innerText || '').trim();
@@ -79,11 +84,9 @@ function syncTabTitle() {
     }
   }
 
-  // Reset to original if not found
   setForcedTitle(baseTitle);
 }
 
-// High-frequency title lock loop
 setInterval(syncTabTitle, 150);
 
 // --- Floating HUD UI with Viewport Clamping ---
@@ -239,7 +242,7 @@ function createControlPanel() {
     clampAndSetPosition(hud.offsetLeft, hud.offsetTop);
   });
 
-  // Body
+  // Body Container
   const body = document.createElement('div');
   body.id = 'aq-body';
   body.style.padding = '12px 14px';
@@ -346,7 +349,7 @@ function createControlPanel() {
   readyRow.appendChild(readyLabel);
   readyRow.appendChild(readyBadge);
 
-  // Speed Delay Grid
+  // Speed Delay Section (Segmented Switch: 250ms | 350ms | 500ms)
   const delaySection = document.createElement('div');
   delaySection.style.display = 'flex';
   delaySection.style.flexDirection = 'column';
@@ -375,54 +378,63 @@ function createControlPanel() {
   delayHeader.appendChild(delayTitle);
   delayHeader.appendChild(activeLabel);
 
-  const btnGrid = document.createElement('div');
-  btnGrid.style.display = 'grid';
-  btnGrid.style.gridTemplateColumns = 'repeat(4, 1fr)';
-  btnGrid.style.gap = '6px';
+  // Segmented Capsule Container
+  const segmentedBar = document.createElement('div');
+  segmentedBar.style.display = 'grid';
+  segmentedBar.style.gridTemplateColumns = 'repeat(3, 1fr)';
+  segmentedBar.style.padding = '2px';
+  segmentedBar.style.backgroundColor = 'rgba(0, 0, 0, 0.35)';
+  segmentedBar.style.border = '1px solid rgba(255, 255, 255, 0.08)';
+  segmentedBar.style.borderRadius = '8px';
+  segmentedBar.style.gap = '2px';
 
-  const presets = [100, 250, 500, 1000];
-  const pillButtons = [];
+  const speeds = [250, 350, 500];
+  const segmentButtons = [];
 
   function updateActiveSpeed(ms) {
     clickIntervalMs = ms;
     localStorage.setItem('fpschallenge_queue_delay', ms);
     activeLabel.innerText = `${ms}ms`;
 
-    pillButtons.forEach(({ btn, val }) => {
+    segmentButtons.forEach(({ btn, val }) => {
       if (val === ms) {
-        btn.style.backgroundColor = 'rgba(56, 189, 248, 0.2)';
-        btn.style.borderColor = '#38bdf8';
+        btn.style.backgroundColor = 'rgba(56, 189, 248, 0.22)';
         btn.style.color = '#ffffff';
-        btn.style.boxShadow = '0 0 8px rgba(56, 189, 248, 0.4)';
+        btn.style.fontWeight = '800';
+        btn.style.boxShadow = '0 1px 4px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(56, 189, 248, 0.5)';
       } else {
-        btn.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
-        btn.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+        btn.style.backgroundColor = 'transparent';
         btn.style.color = '#94a3b8';
+        btn.style.fontWeight = '600';
         btn.style.boxShadow = 'none';
       }
     });
   }
 
-  presets.forEach((ms) => {
-    const pill = document.createElement('button');
-    pill.innerText = `${ms}ms`;
-    pill.style.padding = '8px 0';
-    pill.style.fontSize = '11px';
-    pill.style.fontWeight = '700';
-    pill.style.borderRadius = '6px';
-    pill.style.border = '1px solid';
-    pill.style.cursor = 'pointer';
+  speeds.forEach((ms) => {
+    const seg = document.createElement('button');
+    seg.innerText = `${ms}ms`;
+    seg.style.padding = '6px 0';
+    seg.style.fontSize = '11px';
+    seg.style.border = 'none';
+    seg.style.borderRadius = '6px';
+    seg.style.cursor = 'pointer';
+    seg.style.transition = 'all 0.15s ease';
+    seg.style.fontFamily = 'inherit';
+    seg.style.webkitFontSmoothing = 'antialiased';
+    seg.style.textRendering = 'optimizeLegibility';
+    seg.style.letterSpacing = '0.3px';
 
-    pill.addEventListener('click', () => updateActiveSpeed(ms));
+    seg.addEventListener('click', () => updateActiveSpeed(ms));
 
-    pillButtons.push({ btn: pill, val: ms });
-    btnGrid.appendChild(pill);
+    segmentButtons.push({ btn: seg, val: ms });
+    segmentedBar.appendChild(seg);
   });
 
   updateActiveSpeed(clickIntervalMs);
 
   delaySection.appendChild(delayHeader);
-  delaySection.appendChild(btnGrid);
+  delaySection.appendChild(segmentedBar);
 
   // Status Row
   const statusRow = document.createElement('div');
@@ -470,9 +482,18 @@ function updateHUDStatus(text, color) {
 function handleQueueAutomation() {
   const pageText = document.body ? document.body.innerText : '';
 
+  // 1. Safety Check: In match
   if (pageText.includes('You have a game in progress') || pageText.includes('game in progress')) {
     if (isBotEnabled) {
       pauseBot('IN MATCH (PAUSED)');
+    }
+    return;
+  }
+
+  // 2. Safety Check: User manually left the queue
+  if (pageText.includes('You have left the queue')) {
+    if (isBotEnabled) {
+      pauseBot('LEFT QUEUE (PAUSED)');
     }
     return;
   }
@@ -486,7 +507,7 @@ function handleQueueAutomation() {
   try {
     const clickableElements = document.querySelectorAll('button, div[role="button"], a');
 
-    // 1. MATCH PAGE ACTION: Check for "REJOIN QUEUE" button
+    // 3. Match Page Action: Rejoin Queue
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
       if (el.closest('#aq-hud')) continue;
@@ -502,7 +523,7 @@ function handleQueueAutomation() {
       }
     }
 
-    // 2. MODAL ACTION: Check for "READY UP" modal
+    // 4. Modal Action: Ready Up (Single-Click Lock)
     let foundReadyModal = false;
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
@@ -533,7 +554,7 @@ function handleQueueAutomation() {
       hasClickedReadyUp = false;
     }
 
-    // 3. QUEUE PAGE STATUS: Check if already in queue
+    // 5. Queue Status: Pause clicking if already inside queue
     const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
     if (queueArea.textContent.includes('Cancel Search')) {
       updateHUDStatus('IN QUEUE', '#38bdf8');
@@ -541,7 +562,7 @@ function handleQueueAutomation() {
       return;
     }
 
-    // 4. QUEUE PAGE ACTION: Trigger Play Button
+    // 6. Trigger Play Button
     const now = Date.now();
     if (now - lastClickTime < clickIntervalMs) {
       isScanning = false;
