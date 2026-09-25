@@ -490,14 +490,6 @@ function handleQueueAutomation() {
 
   const pageText = document.body ? document.body.innerText : '';
 
-  // 1. Safety Check: If active match warning appears, pause
-  if (pageText.includes('You have a game in progress') || pageText.includes('game in progress')) {
-    if (isBotEnabled) {
-      pauseBot('IN MATCH (PAUSED)');
-    }
-    return;
-  }
-
   // 2. Safety Check: If user manually canceled or left queue, pause
   if (pageText.includes('You have left the queue')) {
     if (isBotEnabled) {
