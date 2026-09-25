@@ -92,6 +92,11 @@ setInterval(syncTabTitle, 150);
 
 // --- Auto Server Location Voter (Dubai) ---
 function handleServerLocationVoting() {
+  // Never run while on an active match / player picker screen
+  if (window.location.pathname.includes('/match/')) {
+    return;
+  }
+
   const bodyText = document.body ? document.body.innerText : '';
 
   if (!bodyText.includes('Location Voting')) {
@@ -513,9 +518,25 @@ function updateHUDStatus(text, color) {
 
 // --- Automation Engine (Strictly for Main Queue Page & Ready-Up) ---
 function handleQueueAutomation() {
+  // CRITICAL: Stop all automated clicking if inside any match URL
+  if (window.location.pathname.includes('/match/')) {
+    if (isBotEnabled) {
+      updateHUDStatus('IN MATCH', '#38bdf8');
+    }
+    return;
+  }
+
   const pageText = document.body ? document.body.innerText : '';
 
-  // 1. Safety Check: If user manually canceled or left queue, pause
+  // 1. Safety Check: If active match warning appears, pause
+  if (pageText.includes('You have a game in progress') || pageText.includes('game in progress')) {
+    if (isBotEnabled) {
+      pauseBot('IN MATCH (PAUSED)');
+    }
+    return;
+  }
+
+  // 2. Safety Check: If user manually canceled or left queue, pause
   if (pageText.includes('You have left the queue')) {
     if (isBotEnabled) {
       pauseBot('LEFT QUEUE (PAUSED)');
@@ -537,7 +558,7 @@ function handleQueueAutomation() {
     for (let i = 0; i < clickableElements.length; i++) {
       const el = clickableElements[i];
       if (el.closest('#aq-hud')) continue;
-      
+
       const txt = (el.textContent || '').trim().toUpperCase();
       if (txt.includes('READY UP')) {
         foundReadyModal = true;

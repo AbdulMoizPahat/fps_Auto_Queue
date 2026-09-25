@@ -7,7 +7,6 @@
     {
       "matches": ["*://fpschallenge.eu/*"],
       "run_at": "document_idle",
-      "world": "MAIN",
       "js": ["content.js"]
     }
   ]
