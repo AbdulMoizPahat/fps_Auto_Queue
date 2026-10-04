@@ -1,6 +1,9 @@
 // --- Config ---
 const START_ENABLED = false; // bot always starts OFF on page load (set true to auto-start)
 
+const READY_DELAY_MIN = 1500; // ms, random ready-up delay range
+const READY_DELAY_MAX = 3000;
+
 const DEFAULTS = {
   autoReady: true,
   delay: 250,
@@ -19,7 +22,9 @@ let clickIntervalMs = DEFAULTS.delay;
 let isMinimized = DEFAULTS.minimized;
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
+let readyClickAt = null; // timestamp when the delayed Ready Up click should fire
 let leftQueueSeen = false;
+let banCount = 0;
 
 let currentStatus = START_ENABLED
   ? { text: 'STANDBY', color: '#94a3b8' }
@@ -30,12 +35,21 @@ let hudApi = null;
 let hudAbort = null;
 
 const CLICKABLE = 'button, div[role="button"], a';
+const BAN_PHRASE = 'banned from playing in queues';
+
+// Dock insets: the right side has site UI (toolbar, + button), so leave extra room
+const DOCK_PAD = { left: 24, right: 90, bottom: 24 };
+
+// Short labels so the minimized pill never truncates
 const PILL_LABELS = {
   'LEFT QUEUE (PAUSED)': 'LEFT QUEUE',
+  'BANNED (PAUSED)': 'BANNED',
   'WAITING ON PLAYERS': 'WAITING',
   'READY UP (MANUAL)': 'READY UP!',
+  'READYING UP...': 'READYING...',
   'JOINING QUEUE...': 'JOINING...'
 };
+
 const css = (el, styles) => Object.assign(el.style, styles);
 
 // --- Storage (chrome.storage.local) ---
@@ -70,6 +84,10 @@ function isVisible(el) {
 }
 function isUsable(el) {
   return isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+}
+
+function randomBetween(min, max) {
+  return Math.round(min + Math.random() * (max - min));
 }
 
 function hexToRgba(hex, alpha) {
@@ -147,8 +165,12 @@ function createControlPanel() {
     saveSettings({ hudLeft: hud.offsetLeft, hudTop: hud.offsetTop });
   }
 
+  function applyDefaultPosition() {
+    css(hud, { left: `${DOCK_PAD.left}px`, top: 'auto', right: 'auto', bottom: `${DOCK_PAD.bottom}px` });
+  }
+
   function resetToDefault() {
-    css(hud, { left: 'auto', top: 'auto', right: '24px', bottom: '24px' });
+    applyDefaultPosition();
     saveSettings({ hudLeft: null, hudTop: null });
   }
 
@@ -156,13 +178,12 @@ function createControlPanel() {
     return settings.hudLeft !== null && settings.hudTop !== null;
   }
 
+  // Snaps to a BOTTOM corner only; right side keeps extra room for the site's UI
   function snapToCorner() {
-    const pad = 24;
     const rect = hud.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const left = cx < window.innerWidth / 2 ? pad : window.innerWidth - rect.width - pad;
-    const top = cy < window.innerHeight / 2 ? pad : window.innerHeight - rect.height - pad;
+    const onLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
+    const left = onLeft ? DOCK_PAD.left : window.innerWidth - rect.width - DOCK_PAD.right;
+    const top = window.innerHeight - rect.height - DOCK_PAD.bottom;
     hud.style.transition = `${BASE_TRANSITION}, left 0.2s ease, top 0.2s ease`;
     const pos = clampPosition(left, top);
     saveSettings({ hudLeft: pos.left, hudTop: pos.top });
@@ -268,7 +289,7 @@ function createControlPanel() {
   header.appendChild(titleGroup);
   header.appendChild(minBtn);
 
-  // --- Dragging (saved once on release, then snaps to nearest corner) ---
+  // --- Dragging (saved once on release, then snaps to nearest bottom corner) ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
 
@@ -338,7 +359,6 @@ function createControlPanel() {
   // Minimize docks to the nearest bottom corner; expand grows away from the nearest screen edge
   minBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const pad = 24;
     const glide = `${BASE_TRANSITION}, left 0.2s ease, top 0.2s ease`;
     const rect = hud.getBoundingClientRect();
 
@@ -356,8 +376,8 @@ function createControlPanel() {
       void hud.offsetHeight; // force reflow so the glide animates
       hud.style.transition = glide;
 
-      const left = onLeft ? pad : window.innerWidth - hud.offsetWidth - pad;
-      const top = window.innerHeight - hud.offsetHeight - pad;
+      const left = onLeft ? DOCK_PAD.left : window.innerWidth - hud.offsetWidth - DOCK_PAD.right;
+      const top = window.innerHeight - hud.offsetHeight - DOCK_PAD.bottom;
       const pos = clampPosition(left, top);
       saveSettings({ hudLeft: pos.left, hudTop: pos.top });
     } else {
@@ -481,38 +501,45 @@ function createControlPanel() {
     toggleBot();
   });
 
-  // --- Auto Ready-Up Option ---
-  const readyRow = document.createElement('div');
-  readyRow.title = 'AUTO: clicks Ready Up for you. MANUAL: you click it yourself.';
-  css(readyRow, {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: '7px 10px',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    borderRadius: '6px',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    cursor: 'pointer'
-  });
+  // --- Option rows (label + badge) ---
+  function makeOptionRow(labelText, tip) {
+    const row = document.createElement('div');
+    row.title = tip;
+    css(row, {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      padding: '7px 10px',
+      backgroundColor: 'rgba(255, 255, 255, 0.04)',
+      borderRadius: '6px',
+      border: '1px solid rgba(255, 255, 255, 0.08)',
+      cursor: 'pointer',
+      transition: 'opacity 0.2s ease'
+    });
 
-  const readyLabel = document.createElement('span');
-  readyLabel.innerText = 'AUTO READY-UP';
-  css(readyLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#e2e8f0' });
+    const label = document.createElement('span');
+    label.innerText = labelText;
+    css(label, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#e2e8f0' });
 
-  const readyBadge = document.createElement('span');
-  css(readyBadge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
+    const badge = document.createElement('span');
+    css(badge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
 
-  function renderReadyState() {
-    if (isAutoReadyEnabled) {
-      readyBadge.innerText = 'Auto';
-      css(readyBadge, {
+    row.appendChild(label);
+    row.appendChild(badge);
+    return { row, badge };
+  }
+
+  function setBadge(badge, active, activeText, inactiveText) {
+    if (active) {
+      badge.innerText = activeText;
+      css(badge, {
         backgroundColor: 'rgba(34, 197, 94, 0.2)',
         color: '#4ade80',
         border: '1px solid rgba(34, 197, 94, 0.4)'
       });
     } else {
-      readyBadge.innerText = 'MANUAL';
-      css(readyBadge, {
+      badge.innerText = inactiveText;
+      css(badge, {
         backgroundColor: 'rgba(148, 163, 184, 0.15)',
         color: '#cbd5e1',
         border: '1px solid rgba(148, 163, 184, 0.3)'
@@ -520,15 +547,22 @@ function createControlPanel() {
     }
   }
 
-  readyRow.addEventListener('click', (e) => {
+  // Auto Ready-Up
+  const ready = makeOptionRow(
+    'AUTO READY-UP',
+    'AUTO: clicks Ready Up for you after a short random delay. MANUAL: you click it yourself.'
+  );
+
+  function renderReadyState() {
+    setBadge(ready.badge, isAutoReadyEnabled, 'AUTO', 'MANUAL');
+  }
+
+  ready.row.addEventListener('click', (e) => {
     e.stopPropagation();
     isAutoReadyEnabled = !isAutoReadyEnabled;
     saveSettings({ autoReady: isAutoReadyEnabled });
     renderReadyState();
   });
-
-  readyRow.appendChild(readyLabel);
-  readyRow.appendChild(readyBadge);
 
   // --- Speed Delay Section ---
   const delaySection = document.createElement('div');
@@ -608,7 +642,7 @@ function createControlPanel() {
   // --- Assemble ---
   body.appendChild(statusBlock);
   body.appendChild(toggleBtn);
-  body.appendChild(readyRow);
+  body.appendChild(ready.row);
   body.appendChild(delaySection);
 
   hud.appendChild(header);
@@ -623,7 +657,7 @@ function createControlPanel() {
   if (hasCustomPosition()) {
     clampPosition(settings.hudLeft, settings.hudTop);
   } else {
-    css(hud, { left: 'auto', top: 'auto', right: '24px', bottom: '24px' });
+    applyDefaultPosition(); // bottom-left
   }
 
   // Remaining initial renders
@@ -657,8 +691,11 @@ function tick() {
   const onMatch = window.location.pathname.includes('/match/');
   const readyBtn = onMatch ? null : findReadyButton();
 
-  // Reset the ready flag whenever the modal is gone (runs regardless of bot state)
-  if (!readyBtn) hasClickedReadyUp = false;
+  // Reset ready state whenever the modal is gone (runs regardless of bot state)
+  if (!readyBtn) {
+    hasClickedReadyUp = false;
+    readyClickAt = null;
+  }
 
   // Never click anything inside a match
   if (onMatch) {
@@ -666,8 +703,15 @@ function tick() {
     return;
   }
 
-  // Safety: pause once when the "left queue" message first appears
   const pageText = document.body ? document.body.innerText : '';
+
+  // Safety: pause when a NEW "banned from playing in queues" message appears.
+  // Counting messages means a re-enabled bot pauses again on the next new toast.
+  const bans = pageText.toLowerCase().split(BAN_PHRASE).length - 1;
+  if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)');
+  banCount = bans;
+
+  // Safety: pause once when the "left queue" message first appears
   const leftQueue = pageText.includes('You have left the queue');
   if (leftQueue && !leftQueueSeen) {
     leftQueueSeen = true;
@@ -676,19 +720,32 @@ function tick() {
     leftQueueSeen = false;
   }
 
-  if (!isBotEnabled) return;
+  if (!isBotEnabled) {
+    readyClickAt = null; // drop any pending delayed click
+    return;
+  }
 
   // Ready-Up modal
   if (readyBtn) {
     if (!isAutoReadyEnabled) {
       updateHUDStatus('READY UP (MANUAL)', '#eab308');
     } else if (!hasClickedReadyUp) {
-      if (isUsable(readyBtn)) {
-        readyBtn.click();
-        hasClickedReadyUp = true;
-        updateHUDStatus('READIED UP', '#22c55e');
-        console.log('[AutoQueue] Clicked Ready Up once.');
+      if (!isUsable(readyBtn)) return;
+
+      // Always wait a random 1.5-3s before clicking Ready Up
+      const now = Date.now();
+      if (readyClickAt === null) {
+        readyClickAt = now + randomBetween(READY_DELAY_MIN, READY_DELAY_MAX);
+        updateHUDStatus('READYING UP...', '#eab308');
+        return;
       }
+      if (now < readyClickAt) return; // still waiting
+
+      readyBtn.click();
+      hasClickedReadyUp = true;
+      readyClickAt = null;
+      updateHUDStatus('READIED UP', '#22c55e');
+      console.log('[AutoQueue] Clicked Ready Up once.');
     } else {
       updateHUDStatus('WAITING ON PLAYERS', '#38bdf8');
     }
