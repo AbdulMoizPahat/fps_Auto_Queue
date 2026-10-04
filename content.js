@@ -1,15 +1,29 @@
 // --- Config ---
-const START_ENABLED = false; // bot always starts OFF on page load (set true to auto-start)
+const START_ENABLED = false;      // bot always starts OFF on page load (set true to auto-start)
+const AUTO_VOTE_SERVER = true;    // set false to stop the bot voting for a server
 
-const READY_DELAY_MIN = 1500; // ms, random ready-up delay range
+const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
 const READY_DELAY_MAX = 3000;
+
+const VOTE_SERVER = 'DUBAI';      // server the bot votes for
+const VOTE_DELAY_MIN = 700;       // ms, random delay before voting
+const VOTE_DELAY_MAX = 1500;
+const MY_MATCH_WINDOW = 5 * 60 * 1000; // match must open within 5 min of the Ready Up modal
+
+const JOIN_TIMEOUT_MS = 2 * 60 * 1000; // stop the bot if it can't get into the queue in 2 min
+
+const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
 
 const DEFAULTS = {
   autoReady: true,
   delay: 250,
+  size: 'M',
   minimized: false,
-  hudLeft: null,
-  hudTop: null
+  hudSide: 'left',    // which bottom corner the HUD is docked to: 'left' | 'right'
+  lastReadyAt: 0,     // last time the Ready Up modal was seen
+  boundReadyAt: 0,    // which Ready Up the stored match belongs to
+  myMatchId: null,    // the match you were readied into
+  votedMatchId: null  // last match the bot already voted in
 };
 
 const BASE_TRANSITION = 'opacity 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease';
@@ -22,7 +36,9 @@ let clickIntervalMs = DEFAULTS.delay;
 let isMinimized = DEFAULTS.minimized;
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
-let readyClickAt = null; // timestamp when the delayed Ready Up click should fire
+let readyClickAt = null;  // timestamp when the delayed Ready Up click should fire
+let voteClickAt = null;   // timestamp when the delayed server vote should fire
+let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
 
@@ -44,11 +60,24 @@ const DOCK_PAD = { left: 24, right: 90, bottom: 24 };
 const PILL_LABELS = {
   'LEFT QUEUE (PAUSED)': 'LEFT QUEUE',
   'BANNED (PAUSED)': 'BANNED',
+  'JOIN TIMEOUT (PAUSED)': 'TIMED OUT',
   'WAITING ON PLAYERS': 'WAITING',
   'READY UP (MANUAL)': 'READY UP!',
   'READYING UP...': 'READYING...',
-  'JOINING QUEUE...': 'JOINING...'
+  'JOINING QUEUE...': 'JOINING...',
+  'PICKING PLAYERS': 'PICKING',
+  'MATCH FINISHED': 'FINISHED',
+  'VOTING SERVER...': 'VOTING...'
 };
+
+// Match page phases, checked in order (first text match wins)
+const MATCH_PHASES = [
+  ['REJOIN QUEUE', 'MATCH FINISHED'],
+  ['MAP VETO', 'MAP VETO'],
+  ['MAP SELECT', 'MAP VETO'],
+  ['PLAYER PICKER', 'PICKING PLAYERS'],
+  ['LOCATION PICKER', 'SERVER VOTE']
+];
 
 const css = (el, styles) => Object.assign(el.style, styles);
 
@@ -67,6 +96,8 @@ function loadSettings(callback) {
     chrome.storage.local.get(DEFAULTS, (res) => {
       settings = { ...DEFAULTS, ...res };
       if (![250, 350, 500].includes(settings.delay)) settings.delay = 250;
+      if (!SIZE_SCALE[settings.size]) settings.size = 'M';
+      if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
       isMinimized = settings.minimized;
@@ -107,12 +138,14 @@ function currentTone() {
 
 function toggleBot() {
   isBotEnabled = !isBotEnabled;
+  if (!isBotEnabled) joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(isBotEnabled ? 'STANDBY' : 'PAUSED', isBotEnabled ? '#94a3b8' : '#ef4444');
 }
 
 function pauseBot(reasonText) {
   isBotEnabled = false;
+  joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
@@ -150,50 +183,65 @@ function createControlPanel() {
     transition: BASE_TRANSITION
   });
 
-  // --- Positioning (HUD must be in the DOM for real size) ---
+  // --- Positioning ---
+  // The HUD is anchored to the BOTTOM edge plus the left or right edge, and scaled from that
+  // corner. Anchoring (instead of saved pixel coordinates) keeps it docked at any zoom or
+  // window size, and makes minimize/expand/size changes grow upward from the bottom.
+  let snapTimer = null;
+  let isDragging = false;
+
+  function applyAnchor(side) {
+    css(hud, {
+      top: 'auto',
+      bottom: `${DOCK_PAD.bottom}px`,
+      left: side === 'left' ? `${DOCK_PAD.left}px` : 'auto',
+      right: side === 'right' ? `${DOCK_PAD.right}px` : 'auto',
+      transformOrigin: `bottom ${side}`
+    });
+  }
+
+  function applySize() {
+    hud.style.transform = `scale(${SIZE_SCALE[settings.size] || 1})`;
+  }
+
+  // Free positioning, used only while dragging (transform origin is top-left then)
   function clampPosition(left, top) {
     const pad = 12;
-    const maxLeft = Math.max(pad, window.innerWidth - hud.offsetWidth - pad);
-    const maxTop = Math.max(pad, window.innerHeight - hud.offsetHeight - pad);
+    const r = hud.getBoundingClientRect();
+    const maxLeft = Math.max(pad, window.innerWidth - r.width - pad);
+    const maxTop = Math.max(pad, window.innerHeight - r.height - pad);
     const safeLeft = Math.round(Math.min(Math.max(pad, left), maxLeft));
     const safeTop = Math.round(Math.min(Math.max(pad, top), maxTop));
     css(hud, { left: `${safeLeft}px`, top: `${safeTop}px`, bottom: 'auto', right: 'auto' });
-    return { left: safeLeft, top: safeTop };
-  }
-
-  function persistPosition() {
-    saveSettings({ hudLeft: hud.offsetLeft, hudTop: hud.offsetTop });
-  }
-
-  function applyDefaultPosition() {
-    css(hud, { left: `${DOCK_PAD.left}px`, top: 'auto', right: 'auto', bottom: `${DOCK_PAD.bottom}px` });
   }
 
   function resetToDefault() {
-    applyDefaultPosition();
-    saveSettings({ hudLeft: null, hudTop: null });
+    clearTimeout(snapTimer);
+    saveSettings({ hudSide: 'left' });
+    applyAnchor('left');
   }
 
-  function hasCustomPosition() {
-    return settings.hudLeft !== null && settings.hudTop !== null;
-  }
-
-  // Snaps to a BOTTOM corner only; right side keeps extra room for the site's UI
+  // On release: glide to the nearest bottom corner, then switch back to the bottom anchor
   function snapToCorner() {
     const rect = hud.getBoundingClientRect();
-    const onLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
-    const left = onLeft ? DOCK_PAD.left : window.innerWidth - rect.width - DOCK_PAD.right;
-    const top = window.innerHeight - rect.height - DOCK_PAD.bottom;
+    const side = rect.left + rect.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
+    const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - rect.width - DOCK_PAD.right;
+    const targetTop = window.innerHeight - rect.height - DOCK_PAD.bottom;
+
     hud.style.transition = `${BASE_TRANSITION}, left 0.2s ease, top 0.2s ease`;
-    const pos = clampPosition(left, top);
-    saveSettings({ hudLeft: pos.left, hudTop: pos.top });
-    setTimeout(() => { hud.style.transition = BASE_TRANSITION; }, 250);
+    css(hud, { left: `${targetLeft}px`, top: `${targetTop}px`, right: 'auto', bottom: 'auto' });
+    saveSettings({ hudSide: side });
+
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(() => {
+      hud.style.transition = BASE_TRANSITION;
+      if (!isDragging) applyAnchor(settings.hudSide);
+    }, 230);
   }
 
   // --- Idle fade ---
   let fadeTimer = null;
   let hovering = false;
-  let isDragging = false;
 
   function wake(ms = 2500) {
     clearTimeout(fadeTimer);
@@ -204,6 +252,44 @@ function createControlPanel() {
 
   hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
+
+  // --- Small icon buttons (gear, minimize) ---
+  function makeIconBtn(text, tip) {
+    const btn = document.createElement('button');
+    btn.innerText = text;
+    btn.title = tip;
+    let active = false;
+    let hover = false;
+    css(btn, {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '24px',
+      height: '24px',
+      flexShrink: '0',
+      borderRadius: '6px',
+      borderWidth: '1px',
+      borderStyle: 'solid',
+      cursor: 'pointer',
+      fontSize: '14px',
+      fontWeight: 'bold',
+      padding: '0',
+      lineHeight: '1',
+      transition: 'all 0.15s ease'
+    });
+    function paint() {
+      const on = hover || active;
+      css(btn, {
+        backgroundColor: on ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.08)',
+        borderColor: on ? '#38bdf8' : 'rgba(255, 255, 255, 0.18)',
+        color: on ? '#38bdf8' : '#f1f5f9'
+      });
+    }
+    btn.addEventListener('mouseenter', () => { hover = true; paint(); });
+    btn.addEventListener('mouseleave', () => { hover = false; paint(); });
+    paint();
+    return { btn, setActive(v) { active = v; paint(); } };
+  }
 
   // --- Header Bar ---
   const header = document.createElement('div');
@@ -248,6 +334,7 @@ function createControlPanel() {
     minWidth: '0'
   });
 
+  // Shows the click speed, or the join-timeout countdown while it is running
   const pillSpeed = document.createElement('span');
   css(pillSpeed, { fontSize: '11px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace', flexShrink: '0' });
 
@@ -258,49 +345,39 @@ function createControlPanel() {
   titleGroup.appendChild(title);
   titleGroup.appendChild(pill);
 
-  const minBtn = document.createElement('button');
-  minBtn.id = 'aq-min-btn';
-  css(minBtn, {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '24px',
-    height: '24px',
-    flexShrink: '0',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    border: '1px solid rgba(255, 255, 255, 0.18)',
-    borderRadius: '6px',
-    color: '#f1f5f9',
-    cursor: 'pointer',
-    fontSize: '14px',
-    fontWeight: 'bold',
-    padding: '0',
-    lineHeight: '1',
-    transition: 'all 0.15s ease'
-  });
+  const gear = makeIconBtn('⚙', 'Settings');
+  const min = makeIconBtn('−', 'Minimize');
+  min.btn.id = 'aq-min-btn';
 
-  minBtn.addEventListener('mouseenter', () => {
-    css(minBtn, { backgroundColor: 'rgba(56, 189, 248, 0.25)', borderColor: '#38bdf8', color: '#38bdf8' });
-  });
-  minBtn.addEventListener('mouseleave', () => {
-    css(minBtn, { backgroundColor: 'rgba(255, 255, 255, 0.08)', borderColor: 'rgba(255, 255, 255, 0.18)', color: '#f1f5f9' });
-  });
+  const buttonGroup = document.createElement('div');
+  css(buttonGroup, { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' });
+  buttonGroup.appendChild(gear.btn);
+  buttonGroup.appendChild(min.btn);
 
   header.appendChild(titleGroup);
-  header.appendChild(minBtn);
+  header.appendChild(buttonGroup);
 
-  // --- Dragging (saved once on release, then snaps to nearest bottom corner) ---
+  // --- Dragging (snaps to the nearest bottom corner on release) ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
 
   header.addEventListener('mousedown', (e) => {
-    if (e.target === minBtn) return;
+    if (buttonGroup.contains(e.target)) return;
+    clearTimeout(snapTimer);
     isDragging = true;
     moved = false;
     header.style.cursor = 'grabbing';
     const rect = hud.getBoundingClientRect();
     offsetX = e.clientX - rect.left;
     offsetY = e.clientY - rect.top;
+    // Switch to top-left positioning at the exact same visual spot while dragging
+    css(hud, {
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      right: 'auto',
+      bottom: 'auto',
+      transformOrigin: 'top left'
+    });
     wake();
   });
 
@@ -315,17 +392,11 @@ function createControlPanel() {
     isDragging = false;
     header.style.cursor = 'grab';
     if (moved) snapToCorner();
+    else applyAnchor(settings.hudSide); // plain click: go back to the bottom anchor
     wake(1200);
   }, { signal });
 
   header.addEventListener('dblclick', resetToDefault);
-
-  window.addEventListener('resize', () => {
-    if (hasCustomPosition()) {
-      clampPosition(hud.offsetLeft, hud.offsetTop);
-      persistPosition();
-    }
-  }, { signal });
 
   // --- Hotkey: Alt+Q toggles the bot ---
   window.addEventListener('keydown', (e) => {
@@ -346,60 +417,25 @@ function createControlPanel() {
     gap: '10px'
   });
 
+  let settingsOpen = false;
+
   function applyMinimized() {
     body.style.display = isMinimized ? 'none' : 'flex';
-    minBtn.innerText = isMinimized ? '+' : '−';
-    minBtn.title = isMinimized ? 'Expand' : 'Minimize';
+    gear.btn.style.display = isMinimized ? 'none' : 'flex';
+    min.btn.innerText = isMinimized ? '+' : '−';
+    min.btn.title = isMinimized ? 'Expand' : 'Minimize';
     title.style.display = isMinimized ? 'none' : 'inline';
     pill.style.display = isMinimized ? 'flex' : 'none';
     header.style.borderRadius = isMinimized ? '11px' : '11px 11px 0 0';
     header.style.borderBottom = isMinimized ? 'none' : '1px solid rgba(255, 255, 255, 0.08)';
   }
 
-  // Minimize docks to the nearest bottom corner; expand grows away from the nearest screen edge
-  minBtn.addEventListener('click', (e) => {
+  // The HUD is anchored to the bottom, so it collapses down and expands upward on its own
+  min.btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const glide = `${BASE_TRANSITION}, left 0.2s ease, top 0.2s ease`;
-    const rect = hud.getBoundingClientRect();
-
-    if (!isMinimized) {
-      // MINIMIZE: dock to the nearest bottom corner
-      const onLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
-
-      isMinimized = true;
-      saveSettings({ minimized: true });
-      applyMinimized();
-
-      // Pin to the current spot with the new smaller height, then glide down
-      hud.style.transition = 'none';
-      css(hud, { left: `${rect.left}px`, top: `${rect.top}px`, right: 'auto', bottom: 'auto' });
-      void hud.offsetHeight; // force reflow so the glide animates
-      hud.style.transition = glide;
-
-      const left = onLeft ? DOCK_PAD.left : window.innerWidth - hud.offsetWidth - DOCK_PAD.right;
-      const top = window.innerHeight - hud.offsetHeight - DOCK_PAD.bottom;
-      const pos = clampPosition(left, top);
-      saveSettings({ hudLeft: pos.left, hudTop: pos.top });
-    } else {
-      // EXPAND: stay in the same corner and grow away from the nearest screen edge
-      const inLowerHalf = rect.top + rect.height / 2 > window.innerHeight / 2;
-
-      isMinimized = false;
-      saveSettings({ minimized: false });
-      applyMinimized();
-
-      hud.style.transition = 'none';
-      css(hud, { left: `${rect.left}px`, top: `${rect.top}px`, right: 'auto', bottom: 'auto' });
-      void hud.offsetHeight;
-      hud.style.transition = glide;
-
-      // Lower half: keep the bottom edge fixed (grows upward). Upper half: keep the top edge.
-      const newTop = inLowerHalf ? rect.bottom - hud.offsetHeight : rect.top;
-      const pos = clampPosition(rect.left, newTop);
-      saveSettings({ hudLeft: pos.left, hudTop: pos.top });
-    }
-
-    setTimeout(() => { hud.style.transition = BASE_TRANSITION; }, 250);
+    isMinimized = !isMinimized;
+    saveSettings({ minimized: isMinimized });
+    applyMinimized();
   });
 
   // --- Status block (largest text in the HUD) ---
@@ -421,8 +457,52 @@ function createControlPanel() {
   statusVal.id = 'aq-status-val';
   css(statusVal, { display: 'block', fontSize: '15px', fontWeight: '800', letterSpacing: '0.4px' });
 
+  // Join-timeout countdown (hidden unless the timeout is running)
+  const timerRow = document.createElement('div');
+  timerRow.title = 'The bot stops itself if it cannot get into the queue before this runs out';
+  css(timerRow, {
+    display: 'none',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: '4px'
+  });
+
+  const timerLabel = document.createElement('span');
+  timerLabel.innerText = 'JOIN TIMEOUT';
+  css(timerLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#cbd5e1' });
+
+  const timerVal = document.createElement('span');
+  css(timerVal, { fontSize: '12px', fontWeight: '800', color: '#eab308', fontFamily: 'monospace' });
+
+  timerRow.appendChild(timerLabel);
+  timerRow.appendChild(timerVal);
+
   statusBlock.appendChild(statusLabel);
   statusBlock.appendChild(statusVal);
+  statusBlock.appendChild(timerRow);
+
+  let lastTimerKey = null;
+  function renderTimer(force) {
+    let text = null;
+    if (joinDeadline !== null) {
+      const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
+      text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+    const key = `${text}|${clickIntervalMs}`;
+    if (!force && key === lastTimerKey) return;
+    lastTimerKey = key;
+
+    if (text) {
+      timerRow.style.display = 'flex';
+      timerVal.innerText = text;
+      pillSpeed.innerText = text;
+      pillSpeed.style.color = '#eab308';
+    } else {
+      timerRow.style.display = 'none';
+      pillSpeed.innerText = `${clickIntervalMs}ms`;
+      pillSpeed.style.color = '#38bdf8';
+    }
+  }
 
   // --- Main Toggle Button ---
   const toggleBtn = document.createElement('button');
@@ -472,7 +552,6 @@ function createControlPanel() {
     pillText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
     pillText.title = currentStatus.text; // full text on hover
     pillText.style.color = tone;
-    pillSpeed.innerText = `${clickIntervalMs}ms`;
 
     if (flash) {
       const frames = [{ opacity: 0.25 }, { opacity: 1 }];
@@ -501,45 +580,38 @@ function createControlPanel() {
     toggleBot();
   });
 
-  // --- Option rows (label + badge) ---
-  function makeOptionRow(labelText, tip) {
-    const row = document.createElement('div');
-    row.title = tip;
-    css(row, {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      padding: '7px 10px',
-      backgroundColor: 'rgba(255, 255, 255, 0.04)',
-      borderRadius: '6px',
-      border: '1px solid rgba(255, 255, 255, 0.08)',
-      cursor: 'pointer',
-      transition: 'opacity 0.2s ease'
-    });
+  // --- Auto Ready-Up row ---
+  const readyRow = document.createElement('div');
+  readyRow.title = 'AUTO: clicks Ready Up for you after a short random delay. MANUAL: you click it yourself.';
+  css(readyRow, {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '7px 10px',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderRadius: '6px',
+    border: '1px solid rgba(255, 255, 255, 0.08)',
+    cursor: 'pointer'
+  });
 
-    const label = document.createElement('span');
-    label.innerText = labelText;
-    css(label, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#e2e8f0' });
+  const readyLabel = document.createElement('span');
+  readyLabel.innerText = 'AUTO READY-UP';
+  css(readyLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#e2e8f0' });
 
-    const badge = document.createElement('span');
-    css(badge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
+  const readyBadge = document.createElement('span');
+  css(readyBadge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
 
-    row.appendChild(label);
-    row.appendChild(badge);
-    return { row, badge };
-  }
-
-  function setBadge(badge, active, activeText, inactiveText) {
-    if (active) {
-      badge.innerText = activeText;
-      css(badge, {
+  function renderReadyState() {
+    if (isAutoReadyEnabled) {
+      readyBadge.innerText = 'AUTO';
+      css(readyBadge, {
         backgroundColor: 'rgba(34, 197, 94, 0.2)',
         color: '#4ade80',
         border: '1px solid rgba(34, 197, 94, 0.4)'
       });
     } else {
-      badge.innerText = inactiveText;
-      css(badge, {
+      readyBadge.innerText = 'MANUAL';
+      css(readyBadge, {
         backgroundColor: 'rgba(148, 163, 184, 0.15)',
         color: '#cbd5e1',
         border: '1px solid rgba(148, 163, 184, 0.3)'
@@ -547,124 +619,167 @@ function createControlPanel() {
     }
   }
 
-  // Auto Ready-Up
-  const ready = makeOptionRow(
-    'AUTO READY-UP',
-    'AUTO: clicks Ready Up for you after a short random delay. MANUAL: you click it yourself.'
-  );
-
-  function renderReadyState() {
-    setBadge(ready.badge, isAutoReadyEnabled, 'AUTO', 'MANUAL');
-  }
-
-  ready.row.addEventListener('click', (e) => {
+  readyRow.addEventListener('click', (e) => {
     e.stopPropagation();
     isAutoReadyEnabled = !isAutoReadyEnabled;
     saveSettings({ autoReady: isAutoReadyEnabled });
     renderReadyState();
   });
 
-  // --- Speed Delay Section ---
-  const delaySection = document.createElement('div');
-  delaySection.title = 'Minimum delay between Play clicks. Lower = faster.';
-  css(delaySection, { display: 'flex', flexDirection: 'column', gap: '6px' });
+  readyRow.appendChild(readyLabel);
+  readyRow.appendChild(readyBadge);
 
-  const delayHeader = document.createElement('div');
-  css(delayHeader, { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
+  // --- Segmented control helper (used by the settings panel) ---
+  function makeSegmented(items, onPick) {
+    const bar = document.createElement('div');
+    css(bar, {
+      display: 'grid',
+      gridTemplateColumns: `repeat(${items.length}, 1fr)`,
+      padding: '2px',
+      backgroundColor: 'rgba(0, 0, 0, 0.35)',
+      border: '1px solid rgba(255, 255, 255, 0.08)',
+      borderRadius: '8px',
+      gap: '2px'
+    });
 
-  const delayTitle = document.createElement('span');
-  delayTitle.innerText = 'CLICK SPEED';
-  css(delayTitle, { fontSize: '11px', fontWeight: '800', color: '#cbd5e1', letterSpacing: '0.5px' });
+    const buttons = items.map(({ label, value, tip }) => {
+      const btn = document.createElement('button');
+      btn.innerText = label;
+      if (tip) btn.title = tip;
+      css(btn, {
+        padding: '6px 0',
+        fontSize: '12px',
+        border: 'none',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        transition: 'all 0.15s ease',
+        fontFamily: 'inherit',
+        letterSpacing: '0.3px'
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onPick(value);
+      });
+      bar.appendChild(btn);
+      return { btn, value };
+    });
 
+    function setActive(active) {
+      buttons.forEach(({ btn, value }) => {
+        if (value === active) {
+          css(btn, {
+            backgroundColor: 'rgba(56, 189, 248, 0.22)',
+            color: '#ffffff',
+            fontWeight: '800',
+            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(56, 189, 248, 0.5)'
+          });
+        } else {
+          css(btn, { backgroundColor: 'transparent', color: '#b6c2d3', fontWeight: '600', boxShadow: 'none' });
+        }
+      });
+    }
+
+    return { bar, setActive };
+  }
+
+  function makeSectionHeader(text) {
+    const row = document.createElement('div');
+    css(row, { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
+    const label = document.createElement('span');
+    label.innerText = text;
+    css(label, { fontSize: '11px', fontWeight: '800', color: '#cbd5e1', letterSpacing: '0.5px' });
+    row.appendChild(label);
+    return { row, label };
+  }
+
+  // --- Settings panel (opened with the gear) ---
+  const settingsPanel = document.createElement('div');
+  css(settingsPanel, {
+    display: 'none',
+    flexDirection: 'column',
+    gap: '10px',
+    paddingTop: '10px',
+    borderTop: '1px solid rgba(255, 255, 255, 0.08)'
+  });
+
+  // Size
+  const sizeSection = document.createElement('div');
+  css(sizeSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
+  sizeSection.title = 'HUD size';
+
+  const sizeHeader = makeSectionHeader('SIZE');
+  const sizeSeg = makeSegmented(
+    [
+      { label: 'S', value: 'S', tip: 'Small' },
+      { label: 'M', value: 'M', tip: 'Medium' },
+      { label: 'L', value: 'L', tip: 'Large' }
+    ],
+    (v) => {
+      saveSettings({ size: v });
+      applySize();
+      sizeSeg.setActive(v);
+    }
+  );
+  sizeSection.appendChild(sizeHeader.row);
+  sizeSection.appendChild(sizeSeg.bar);
+
+  // Click speed
+  const speedSection = document.createElement('div');
+  css(speedSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
+  speedSection.title = 'Minimum delay between Play clicks. Lower = faster.';
+
+  const speedHeader = makeSectionHeader('CLICK SPEED');
   const activeLabel = document.createElement('span');
   activeLabel.id = 'aq-active-speed-text';
   css(activeLabel, { fontSize: '12px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace' });
+  speedHeader.row.appendChild(activeLabel);
 
-  delayHeader.appendChild(delayTitle);
-  delayHeader.appendChild(activeLabel);
+  const speedSeg = makeSegmented(
+    [250, 350, 500].map((ms) => ({ label: `${ms}ms`, value: ms, tip: `Wait ${ms}ms between Play clicks` })),
+    (ms) => updateActiveSpeed(ms)
+  );
+  speedSection.appendChild(speedHeader.row);
+  speedSection.appendChild(speedSeg.bar);
 
-  const segmentedBar = document.createElement('div');
-  css(segmentedBar, {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(3, 1fr)',
-    padding: '2px',
-    backgroundColor: 'rgba(0, 0, 0, 0.35)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '8px',
-    gap: '2px'
-  });
-
-  const speeds = [250, 350, 500];
-  const segmentButtons = [];
+  settingsPanel.appendChild(sizeSection);
+  settingsPanel.appendChild(speedSection);
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
     if (persist) saveSettings({ delay: ms });
     activeLabel.innerText = `${ms}ms`;
-    pillSpeed.innerText = `${ms}ms`;
-
-    segmentButtons.forEach(({ btn, val }) => {
-      if (val === ms) {
-        css(btn, {
-          backgroundColor: 'rgba(56, 189, 248, 0.22)',
-          color: '#ffffff',
-          fontWeight: '800',
-          boxShadow: '0 1px 4px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(56, 189, 248, 0.5)'
-        });
-      } else {
-        css(btn, { backgroundColor: 'transparent', color: '#b6c2d3', fontWeight: '600', boxShadow: 'none' });
-      }
-    });
+    speedSeg.setActive(ms);
+    renderTimer(true);
   }
 
-  speeds.forEach((ms) => {
-    const seg = document.createElement('button');
-    seg.innerText = `${ms}ms`;
-    seg.title = `Wait ${ms}ms between Play clicks`;
-    css(seg, {
-      padding: '6px 0',
-      fontSize: '12px',
-      border: 'none',
-      borderRadius: '6px',
-      cursor: 'pointer',
-      transition: 'all 0.15s ease',
-      fontFamily: 'inherit',
-      letterSpacing: '0.3px'
-    });
-    seg.addEventListener('click', () => updateActiveSpeed(ms));
-    segmentButtons.push({ btn: seg, val: ms });
-    segmentedBar.appendChild(seg);
+  gear.btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    settingsOpen = !settingsOpen;
+    settingsPanel.style.display = settingsOpen ? 'flex' : 'none';
+    gear.setActive(settingsOpen);
   });
-
-  delaySection.appendChild(delayHeader);
-  delaySection.appendChild(segmentedBar);
 
   // --- Assemble ---
   body.appendChild(statusBlock);
   body.appendChild(toggleBtn);
-  body.appendChild(ready.row);
-  body.appendChild(delaySection);
+  body.appendChild(readyRow);
+  body.appendChild(settingsPanel);
 
   hud.appendChild(header);
   hud.appendChild(body);
 
-  // Apply saved minimized state BEFORE positioning, so the clamp uses the final size
+  // Apply saved state, then dock to the saved bottom corner (no size math needed)
   applyMinimized();
-
-  // Attach FIRST so offsetWidth/offsetHeight are real, THEN position
+  applySize();
+  applyAnchor(settings.hudSide);
   document.body.appendChild(hud);
-
-  if (hasCustomPosition()) {
-    clampPosition(settings.hudLeft, settings.hudTop);
-  } else {
-    applyDefaultPosition(); // bottom-left
-  }
 
   // Remaining initial renders
   renderReadyState();
+  sizeSeg.setActive(settings.size);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
-  hudApi = { renderStatus };
+  hudApi = { renderStatus, renderTimer };
   wake(3000);
 }
 
@@ -686,20 +801,104 @@ function findPlayButton() {
   return null;
 }
 
+// Finds the leaf element whose text is exactly the server name (e.g. "Dubai").
+// A click on it bubbles up to the card's own click handler.
+function findServerCard() {
+  const root = document.querySelector('main') || document.body;
+  for (const el of root.querySelectorAll('*')) {
+    if (el.closest('#aq-hud') || el.children.length > 0) continue;
+    if ((el.textContent || '').trim().toUpperCase() !== VOTE_SERVER) continue;
+    if (!isVisible(el)) continue;
+    const btn = el.closest('button, [role="button"]');
+    if (btn && !isUsable(btn)) return null; // card is disabled
+    return el;
+  }
+  return null;
+}
+
+// --- Match page helpers ---
+function currentMatchId() {
+  const m = window.location.pathname.match(/\/match\/(\d+)/);
+  return m ? m[1] : null;
+}
+
+function detectMatchPhase() {
+  const text = (document.body ? document.body.innerText : '').toUpperCase();
+  for (const [needle, label] of MATCH_PHASES) {
+    if (text.includes(needle)) return label;
+  }
+  return 'IN MATCH';
+}
+
+// The first match page opened shortly after a Ready Up modal is treated as YOUR match
+function bindMyMatch() {
+  const id = currentMatchId();
+  if (!id) return;
+  const fresh = Date.now() - settings.lastReadyAt < MY_MATCH_WINDOW;
+  if (fresh && settings.boundReadyAt !== settings.lastReadyAt) {
+    saveSettings({ myMatchId: id, boundReadyAt: settings.lastReadyAt });
+  }
+}
+
+// Votes for VOTE_SERVER once, only in your own match. Returns a status override or null.
+function handleServerVote() {
+  if (!AUTO_VOTE_SERVER) return null;
+  const id = currentMatchId();
+  if (!id || settings.myMatchId !== id) return null; // not your match: never click
+
+  if (settings.votedMatchId === id) {
+    return { text: `VOTED ${VOTE_SERVER}`, color: '#22c55e' };
+  }
+
+  const card = findServerCard();
+  if (!card) return null; // server not listed: do nothing
+
+  const now = Date.now();
+  if (voteClickAt === null) {
+    voteClickAt = now + randomBetween(VOTE_DELAY_MIN, VOTE_DELAY_MAX);
+  }
+  if (now < voteClickAt) return { text: 'VOTING SERVER...', color: '#eab308' };
+
+  card.click();
+  voteClickAt = null;
+  saveSettings({ votedMatchId: id });
+  console.log(`[AutoQueue] Voted ${VOTE_SERVER} in match ${id}.`);
+  return { text: `VOTED ${VOTE_SERVER}`, color: '#22c55e' };
+}
+
 // --- Single Main Loop ---
-function tick() {
+function runTick() {
   const onMatch = window.location.pathname.includes('/match/');
   const readyBtn = onMatch ? null : findReadyButton();
 
-  // Reset ready state whenever the modal is gone (runs regardless of bot state)
   if (!readyBtn) {
+    // Reset ready state whenever the modal is gone (runs regardless of bot state)
     hasClickedReadyUp = false;
     readyClickAt = null;
+  } else if (Date.now() - settings.lastReadyAt > 5000) {
+    // Remember when Ready Up last appeared (manual or auto), used to recognise your match
+    saveSettings({ lastReadyAt: Date.now() });
   }
 
-  // Never click anything inside a match
+  // The join timeout only runs while the bot is actively trying to join from the queue page
+  if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
+
+  // Match pages: never press Play/Ready here. Only status, plus the one-time server vote.
   if (onMatch) {
-    if (isBotEnabled) updateHUDStatus('IN MATCH', '#38bdf8');
+    bindMyMatch();
+    if (isBotEnabled) {
+      const phase = detectMatchPhase();
+      let text = phase;
+      let color = phase === 'MATCH FINISHED' ? '#22c55e' : '#38bdf8';
+
+      if (phase === 'SERVER VOTE') {
+        const v = handleServerVote();
+        if (v) { text = v.text; color = v.color; }
+      } else {
+        voteClickAt = null;
+      }
+      updateHUDStatus(text, color);
+    }
     return;
   }
 
@@ -752,25 +951,38 @@ function tick() {
     return;
   }
 
-  // Already searching
+  // Already searching: the join timeout resets
   const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
   if (queueArea.innerText.includes('Cancel Search')) {
+    joinDeadline = null;
     updateHUDStatus('IN QUEUE', '#38bdf8');
     return;
   }
 
-  // Click Play (rate-limited)
+  // Join timeout: still not in a queue after 2 minutes of trying, so stop the bot
   const now = Date.now();
+  if (joinDeadline !== null && now >= joinDeadline) {
+    pauseBot('JOIN TIMEOUT (PAUSED)');
+    return;
+  }
+
+  // Click Play (rate-limited)
   if (now - lastClickTime < clickIntervalMs) return;
 
   const playBtn = findPlayButton();
   if (playBtn) {
+    if (joinDeadline === null) joinDeadline = now + JOIN_TIMEOUT_MS; // first Play click starts the clock
     updateHUDStatus('JOINING QUEUE...', '#eab308');
     playBtn.click();
     lastClickTime = now;
   } else {
     updateHUDStatus('STANDBY', '#94a3b8');
   }
+}
+
+function tick() {
+  runTick();
+  if (hudApi) hudApi.renderTimer(false);
 }
 
 // --- Lifecycle Mount (starts only after settings are loaded) ---
