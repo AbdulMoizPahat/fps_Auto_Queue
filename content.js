@@ -30,6 +30,12 @@ let hudApi = null;
 let hudAbort = null;
 
 const CLICKABLE = 'button, div[role="button"], a';
+const PILL_LABELS = {
+  'LEFT QUEUE (PAUSED)': 'LEFT QUEUE',
+  'WAITING ON PLAYERS': 'WAITING',
+  'READY UP (MANUAL)': 'READY UP!',
+  'JOINING QUEUE...': 'JOINING...'
+};
 const css = (el, styles) => Object.assign(el.style, styles);
 
 // --- Storage (chrome.storage.local) ---
@@ -443,7 +449,8 @@ function createControlPanel() {
     css(pulseDot, { backgroundColor: tone, boxShadow: `0 0 10px ${tone}` });
     statusVal.innerText = currentStatus.text;
     statusVal.style.color = tone;
-    pillText.innerText = currentStatus.text;
+    pillText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
+    pillText.title = currentStatus.text; // full text on hover
     pillText.style.color = tone;
     pillSpeed.innerText = `${clickIntervalMs}ms`;
 
@@ -476,7 +483,7 @@ function createControlPanel() {
 
   // --- Auto Ready-Up Option ---
   const readyRow = document.createElement('div');
-  readyRow.title = 'ON: clicks Ready Up for you. MANUAL: you click it yourself.';
+  readyRow.title = 'AUTO: clicks Ready Up for you. MANUAL: you click it yourself.';
   css(readyRow, {
     display: 'flex',
     alignItems: 'center',
@@ -497,7 +504,7 @@ function createControlPanel() {
 
   function renderReadyState() {
     if (isAutoReadyEnabled) {
-      readyBadge.innerText = 'ON';
+      readyBadge.innerText = 'Auto';
       css(readyBadge, {
         backgroundColor: 'rgba(34, 197, 94, 0.2)',
         color: '#4ade80',
