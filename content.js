@@ -2,27 +2,17 @@
 const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
 const READY_DELAY_MAX = 3000;
 
-const VOTE_SERVER = 'DUBAI';      // server the bot votes for
-const VOTE_DELAY_MIN = 700;       // ms, random delay before voting
-const VOTE_DELAY_MAX = 1500;
-const MY_MATCH_WINDOW = 5 * 60 * 1000; // match must open within 5 min of the Ready Up modal
-
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
 
 const DEFAULTS = {
   enabled: false,     // bot on/off, persisted across refreshes
-  joinTimeoutMin: 2,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
-  autoVote: true,     // auto-vote VOTE_SERVER on your match page
+  joinTimeoutMin: 5,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
   idleFade: true,     // dim the HUD when idle
-  autoReady: true,
-  delay: 250,
-  size: 'M',
+  autoReady: false,
+  delay: 350,
+  size: 'S',
   minimized: false,
   hudSide: 'left',    // which bottom corner the HUD is docked to: 'left' | 'right'
-  lastReadyAt: 0,     // last time the Ready Up modal was seen
-  boundReadyAt: 0,    // which Ready Up the stored match belongs to
-  myMatchId: null,    // the match you were readied into
-  votedMatchId: null  // last match the bot already voted in
 };
 
 const BASE_TRANSITION = 'opacity 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease';
@@ -36,7 +26,7 @@ let isMinimized = DEFAULTS.minimized;
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
 let readyClickAt = null;  // timestamp when the delayed Ready Up click should fire
-let voteClickAt = null;   // timestamp when the delayed server vote should fire
+let readyDelayMs = 0;     // length of the current Ready Up delay
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
@@ -64,7 +54,6 @@ const PILL_LABELS = {
   'JOINING QUEUE...': 'JOINING...',
   'PICKING PLAYERS': 'PICKING',
   'MATCH FINISHED': 'FINISHED',
-  'VOTING SERVER...': 'VOTING...'
 };
 
 // Match page phases, checked in order (first text match wins)
@@ -92,9 +81,9 @@ function loadSettings(callback) {
   try {
     chrome.storage.local.get(DEFAULTS, (res) => {
       settings = { ...DEFAULTS, ...res };
-      if (![250, 350, 500].includes(settings.delay)) settings.delay = 250;
-      if (!SIZE_SCALE[settings.size]) settings.size = 'M';
-      if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = 2;
+      if (![250, 350, 500].includes(settings.delay)) settings.delay = 350;
+      if (!SIZE_SCALE[settings.size]) settings.size = 'S';
+      if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = 5;
       if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
@@ -169,6 +158,7 @@ function createControlPanel() {
   if (hudAbort) hudAbort.abort();
   hudAbort = new AbortController();
   const { signal } = hudAbort;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const hud = document.createElement('div');
   hud.id = 'aq-hud';
@@ -257,6 +247,14 @@ function createControlPanel() {
   hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
 
+  // Small press-in effect for clickable things
+  function addPress(el) {
+    const up = () => { el.style.transform = ''; };
+    el.addEventListener('mousedown', () => { el.style.transform = 'scale(0.97)'; });
+    el.addEventListener('mouseup', up);
+    el.addEventListener('mouseleave', up);
+  }
+
   // --- Small icon buttons (gear, minimize) ---
   function makeIconBtn(text, tip) {
     const btn = document.createElement('button');
@@ -292,6 +290,7 @@ function createControlPanel() {
     btn.addEventListener('mouseenter', () => { hover = true; paint(); });
     btn.addEventListener('mouseleave', () => { hover = false; paint(); });
     paint();
+    addPress(btn);
     return { btn, setActive(v) { active = v; paint(); } };
   }
 
@@ -418,13 +417,22 @@ function createControlPanel() {
     padding: '12px 14px',
     display: 'flex',
     flexDirection: 'column',
-    gap: '10px'
+    gap: '10px',
+    overflow: 'hidden',
+    transition: reduceMotion ? 'none' : 'max-height 0.28s ease, opacity 0.2s ease, padding 0.28s ease, visibility 0.28s'
   });
 
   let settingsOpen = false;
 
   function applyMinimized() {
-    body.style.display = isMinimized ? 'none' : 'flex';
+    if (isMinimized && settingsOpen) {
+      settingsOpen = false;
+      paintSettings();
+      gear.setActive(false);
+    }
+    css(body, isMinimized
+      ? { maxHeight: '0px', opacity: '0', visibility: 'hidden', paddingTop: '0px', paddingBottom: '0px' }
+      : { maxHeight: '700px', opacity: '1', visibility: 'visible', paddingTop: '12px', paddingBottom: '12px' });
     gear.btn.style.display = isMinimized ? 'none' : 'flex';
     min.btn.innerText = isMinimized ? '+' : '−';
     min.btn.title = isMinimized ? 'Expand' : 'Minimize';
@@ -481,12 +489,50 @@ function createControlPanel() {
   timerRow.appendChild(timerLabel);
   timerRow.appendChild(timerVal);
 
+  // Countdown bar: drains during the Ready Up delay and the join timeout
+  const barTrack = document.createElement('div');
+  css(barTrack, {
+    display: 'none',
+    height: '3px',
+    marginTop: '6px',
+    borderRadius: '2px',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)'
+  });
+  const barFill = document.createElement('div');
+  css(barFill, {
+    height: '100%',
+    width: '100%',
+    borderRadius: '2px',
+    transition: reduceMotion ? 'none' : 'width 0.2s linear'
+  });
+  barTrack.appendChild(barFill);
+
   statusBlock.appendChild(statusLabel);
   statusBlock.appendChild(statusVal);
   statusBlock.appendChild(timerRow);
+  statusBlock.appendChild(barTrack);
 
   let lastTimerKey = null;
   function renderTimer(force) {
+    // Bar: Ready Up delay first, else the join timeout
+    let frac = null;
+    let barColor = '#eab308';
+    if (readyClickAt !== null && readyDelayMs > 0) {
+      frac = (readyClickAt - Date.now()) / readyDelayMs;
+    } else if (joinDeadline !== null && settings.joinTimeoutMin > 0) {
+      frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
+      barColor = '#38bdf8';
+    }
+    if (frac === null) {
+      barTrack.style.display = 'none';
+      barFill.style.width = '100%';
+    } else {
+      barTrack.style.display = 'block';
+      barFill.style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
+      barFill.style.backgroundColor = barColor;
+    }
+
     let text = null;
     if (joinDeadline !== null) {
       const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
@@ -525,9 +571,11 @@ function createControlPanel() {
     color: '#ffffff'
   });
 
+  addPress(toggleBtn);
+
   let pulseAnim = null;
   function syncPulse() {
-    if (isBotEnabled) {
+    if (isBotEnabled && !reduceMotion) {
       if (!pulseAnim) {
         pulseAnim = pulseDot.animate(
           [
@@ -558,9 +606,11 @@ function createControlPanel() {
     pillText.style.color = tone;
 
     if (flash) {
-      const frames = [{ opacity: 0.25 }, { opacity: 1 }];
-      statusVal.animate(frames, { duration: 300, easing: 'ease-out' });
-      pillText.animate(frames, { duration: 300, easing: 'ease-out' });
+      if (!reduceMotion) {
+        const frames = [{ opacity: 0.25 }, { opacity: 1 }];
+        statusVal.animate(frames, { duration: 300, easing: 'ease-out' });
+        pillText.animate(frames, { duration: 300, easing: 'ease-out' });
+      }
       wake(3000);
     }
   }
@@ -568,11 +618,11 @@ function createControlPanel() {
   renderToggleState = function () {
     if (isBotEnabled) {
       toggleBtn.innerText = 'ONLINE / READY';
-      toggleBtn.style.background = 'linear-gradient(135deg, #15803d, #16a34a)';
+      toggleBtn.style.backgroundColor = '#16a34a';
       toggleBtn.style.boxShadow = '0 0 12px rgba(34, 197, 94, 0.4)';
     } else {
       toggleBtn.innerText = 'OFFLINE / PAUSED';
-      toggleBtn.style.background = 'linear-gradient(135deg, #991b1b, #dc2626)';
+      toggleBtn.style.backgroundColor = '#dc2626';
       toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.4)';
     }
     syncPulse();
@@ -597,6 +647,9 @@ function createControlPanel() {
     border: '1px solid rgba(255, 255, 255, 0.08)',
     cursor: 'pointer'
   });
+
+  readyRow.style.transition = 'transform 0.1s ease';
+  addPress(readyRow);
 
   const readyLabel = document.createElement('span');
   readyLabel.innerText = 'AUTO READY-UP';
@@ -664,6 +717,7 @@ function createControlPanel() {
         e.stopPropagation();
         onPick(value);
       });
+      addPress(btn);
       bar.appendChild(btn);
       return { btn, value };
     });
@@ -699,12 +753,22 @@ function createControlPanel() {
   // --- Settings panel (opened with the gear) ---
   const settingsPanel = document.createElement('div');
   css(settingsPanel, {
-    display: 'none',
+    display: 'flex',
     flexDirection: 'column',
     gap: '10px',
-    paddingTop: '10px',
-    borderTop: '1px solid rgba(255, 255, 255, 0.08)'
+    overflow: 'hidden',
+    borderTopStyle: 'solid',
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+    transition: reduceMotion ? 'none' : 'max-height 0.25s ease, opacity 0.2s ease, padding 0.25s ease, margin 0.25s ease, border-width 0.25s ease, visibility 0.25s'
   });
+
+  // Slides open/closed (a negative margin cancels the body gap while closed)
+  function paintSettings() {
+    css(settingsPanel, settingsOpen
+      ? { maxHeight: '400px', opacity: '1', visibility: 'visible', paddingTop: '10px', marginTop: '0px', borderTopWidth: '1px' }
+      : { maxHeight: '0px', opacity: '0', visibility: 'hidden', paddingTop: '0px', marginTop: '-10px', borderTopWidth: '0px' });
+  }
+  paintSettings();
 
   // Size
   const sizeSection = document.createElement('div');
@@ -796,13 +860,11 @@ function createControlPanel() {
     return row;
   }
 
-  const voteRow = makeToggleRow('AUTO VOTE SERVER', `Votes ${VOTE_SERVER} on your match page`, 'autoVote');
   const fadeRow = makeToggleRow('IDLE FADE', 'Dim the HUD when idle', 'idleFade', () => wake());
 
   settingsPanel.appendChild(sizeSection);
   settingsPanel.appendChild(speedSection);
   settingsPanel.appendChild(timeoutSection);
-  settingsPanel.appendChild(voteRow);
   settingsPanel.appendChild(fadeRow);
 
   // Reset the HUD options (not the bot on/off state or match tracking)
@@ -827,7 +889,7 @@ function createControlPanel() {
   resetBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const patch = {};
-    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'autoVote', 'idleFade']
+    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'idleFade']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
@@ -835,6 +897,7 @@ function createControlPanel() {
     isMinimized = settings.minimized;
     refresh();
   });
+  addPress(resetBtn);
   settingsPanel.appendChild(resetBtn);
 
   function updateActiveSpeed(ms, persist = true) {
@@ -848,7 +911,7 @@ function createControlPanel() {
   gear.btn.addEventListener('click', (e) => {
     e.stopPropagation();
     settingsOpen = !settingsOpen;
-    settingsPanel.style.display = settingsOpen ? 'flex' : 'none';
+    paintSettings();
     gear.setActive(settingsOpen);
   });
 
@@ -882,7 +945,6 @@ function createControlPanel() {
     sizeSeg.setActive(settings.size);
     timeoutSeg.setActive(settings.joinTimeoutMin);
     updateActiveSpeed(clickIntervalMs, false);
-    voteRow.repaint();
     fadeRow.repaint();
     wake(3000);
   }
@@ -908,20 +970,6 @@ function findPlayButton() {
   return null;
 }
 
-// Finds the leaf element whose text is exactly the server name (e.g. "Dubai").
-// A click on it bubbles up to the card's own click handler.
-function findServerCard() {
-  for (const el of document.body.querySelectorAll('*')) {
-    if (el.closest('#aq-hud') || el.children.length > 0) continue;
-    if ((el.textContent || '').trim().toUpperCase() !== VOTE_SERVER) continue;
-    if (!isVisible(el)) continue;
-    const btn = el.closest('button, [role="button"]');
-    if (btn && !isUsable(btn)) return null; // card is disabled
-    return el;
-  }
-  return null;
-}
-
 // --- Match page helpers ---
 function currentMatchId() {
   const m = window.location.pathname.match(/\/match\/(\d+)/);
@@ -936,56 +984,6 @@ function detectMatchPhase() {
   return 'IN MATCH';
 }
 
-// The first match page opened shortly after a Ready Up modal is treated as YOUR match
-function bindMyMatch() {
-  const id = currentMatchId();
-  if (!id) return;
-  const fresh = Date.now() - settings.lastReadyAt < MY_MATCH_WINDOW;
-  if (fresh && settings.boundReadyAt !== settings.lastReadyAt) {
-    saveSettings({ myMatchId: id, boundReadyAt: settings.lastReadyAt });
-    console.log(`[AutoQueue] Bound match ${id} as yours.`);
-  }
-}
-
-let lastVoteNote = '';
-function voteNote(msg) {
-  if (msg === lastVoteNote) return;
-  lastVoteNote = msg;
-  console.log(`[AutoQueue] Vote skipped: ${msg}`);
-}
-
-// Votes for VOTE_SERVER once, only in your own match. Returns a status override or null.
-function handleServerVote() {
-  if (!settings.autoVote) return null;
-  const id = currentMatchId();
-  if (!id || settings.myMatchId !== id) {
-    voteNote(`match ${id} is not bound as yours (myMatchId=${settings.myMatchId})`);
-    return null; // not your match: never click
-  }
-
-  if (settings.votedMatchId === id) {
-    return { text: `VOTED ${VOTE_SERVER}`, color: '#22c55e' };
-  }
-
-  const card = findServerCard();
-  if (!card) {
-    voteNote(`no usable "${VOTE_SERVER}" card found`);
-    return null; // server not listed: do nothing
-  }
-
-  const now = Date.now();
-  if (voteClickAt === null) {
-    voteClickAt = now + randomBetween(VOTE_DELAY_MIN, VOTE_DELAY_MAX);
-  }
-  if (now < voteClickAt) return { text: 'VOTING SERVER...', color: '#eab308' };
-
-  card.click();
-  voteClickAt = null;
-  saveSettings({ votedMatchId: id });
-  console.log(`[AutoQueue] Voted ${VOTE_SERVER} in match ${id}.`);
-  return { text: `VOTED ${VOTE_SERVER}`, color: '#22c55e' };
-}
-
 // --- Single Main Loop ---
 function runTick() {
   const onMatch = window.location.pathname.includes('/match/');
@@ -995,30 +993,17 @@ function runTick() {
     // Reset ready state whenever the modal is gone (runs regardless of bot state)
     hasClickedReadyUp = false;
     readyClickAt = null;
-  } else if (Date.now() - settings.lastReadyAt > 5000) {
-    // Remember when Ready Up last appeared (manual or auto), used to recognise your match
-    saveSettings({ lastReadyAt: Date.now() });
   }
 
   // The join timeout only runs while the bot is actively trying to join from the queue page
   if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
 
-  // Match pages: never press Play here. Only status, the one-time server vote, and Ready Up
-  // (when a Ready Up button is showing, fall through to the shared Ready Up handling below).
+  // Match pages: never press Play here. Only status, plus Ready Up when its button is showing
+  // (then fall through to the shared Ready Up handling below).
   if (onMatch && !readyBtn) {
-    bindMyMatch();
     if (isBotEnabled) {
       const phase = detectMatchPhase();
-      let text = phase;
-      let color = phase === 'MATCH FINISHED' ? '#22c55e' : '#38bdf8';
-
-      if (phase === 'SERVER VOTE') {
-        const v = handleServerVote();
-        if (v) { text = v.text; color = v.color; }
-      } else {
-        voteClickAt = null;
-      }
-      updateHUDStatus(text, color);
+      updateHUDStatus(phase, phase === 'MATCH FINISHED' ? '#22c55e' : '#38bdf8');
     }
     return;
   }
@@ -1055,7 +1040,8 @@ function runTick() {
       // Always wait a random 1.5-3s before clicking Ready Up
       const now = Date.now();
       if (readyClickAt === null) {
-        readyClickAt = now + randomBetween(READY_DELAY_MIN, READY_DELAY_MAX);
+        readyDelayMs = randomBetween(READY_DELAY_MIN, READY_DELAY_MAX);
+        readyClickAt = now + readyDelayMs;
         updateHUDStatus('READYING UP...', '#eab308');
         return;
       }
