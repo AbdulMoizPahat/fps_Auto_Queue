@@ -3,11 +3,12 @@ const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
 const READY_DELAY_MAX = 3000;
 
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
+const FADE_OPACITY = { off: 1, dim: 0.4, faint: 0.15 };
 
 const DEFAULTS = {
   enabled: false,     // bot on/off, persisted across refreshes
   joinTimeoutMin: 5,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
-  idleFade: true,     // dim the HUD when idle
+  fadeLevel: 'dim',   // HUD opacity when idle: 'off' | 'dim' | 'faint'
   autoReady: false,
   delay: 350,
   size: 'S',
@@ -30,6 +31,7 @@ let readyDelayMs = 0;     // length of the current Ready Up delay
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
+let pauseReason = null;   // why the bot auto-paused (shown in the banner)
 
 let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 
@@ -42,6 +44,22 @@ const BAN_PHRASE = 'banned from playing in queues';
 
 // Dock insets: the right side has site UI (toolbar, + button), so leave extra room
 const DOCK_PAD = { left: 24, right: 90, bottom: 24 };
+
+// Banner text for each auto-pause
+const PAUSE_REASONS = {
+  'BANNED (PAUSED)': 'The site says you are banned from queues.',
+  'LEFT QUEUE (PAUSED)': 'You left the queue.',
+  'JOIN TIMEOUT (PAUSED)': 'Could not get into a queue in time.'
+};
+
+// Status icon: a spinner while the bot is busy, otherwise a glyph
+function statusGlyph(text) {
+  if (/BANNED|LEFT QUEUE|TIMEOUT|MANUAL/.test(text)) return '!';
+  if (text === 'PAUSED') return '‖';
+  if (/READIED|FINISHED/.test(text) || text === 'IN QUEUE') return '✓';
+  if (/JOINING|READYING|WAITING/.test(text)) return 'spin';
+  return '●';
+}
 
 // Short labels so the minimized pill never truncates
 const PILL_LABELS = {
@@ -84,6 +102,7 @@ function loadSettings(callback) {
       if (![250, 350, 500].includes(settings.delay)) settings.delay = 350;
       if (!SIZE_SCALE[settings.size]) settings.size = 'S';
       if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = 5;
+      if (FADE_OPACITY[settings.fadeLevel] === undefined) settings.fadeLevel = 'dim';
       if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
@@ -129,6 +148,7 @@ function currentTone() {
 
 function toggleBot() {
   isBotEnabled = !isBotEnabled;
+  pauseReason = null;
   saveSettings({ enabled: isBotEnabled });
   if (!isBotEnabled) joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
@@ -138,9 +158,15 @@ function toggleBot() {
 function pauseBot(reasonText) {
   isBotEnabled = false;
   saveSettings({ enabled: false });
+  pauseReason = PAUSE_REASONS[reasonText] || null;
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
+  if (isMinimized) { // expand so the reason banner and Resume button are visible
+    isMinimized = false;
+    saveSettings({ minimized: false });
+    if (hudApi) hudApi.refresh();
+  }
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
 }
 
@@ -240,12 +266,50 @@ function createControlPanel() {
   function wake(ms = 2500) {
     clearTimeout(fadeTimer);
     hud.style.opacity = '1';
-    if (hovering || isDragging || !settings.idleFade) return;
-    fadeTimer = setTimeout(() => { hud.style.opacity = '0.4'; }, ms);
+    if (hovering || isDragging || settings.fadeLevel === 'off') return;
+    fadeTimer = setTimeout(() => { hud.style.opacity = String(FADE_OPACITY[settings.fadeLevel]); }, ms);
   }
 
   hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
+
+  // Small icon next to a status: spinner while busy, otherwise a glyph
+  function makeStatusIcon(size) {
+    const el = document.createElement('span');
+    css(el, {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: `${size}px`,
+      height: `${size}px`,
+      flexShrink: '0',
+      fontSize: `${size}px`,
+      fontWeight: '800',
+      lineHeight: '1',
+      boxSizing: 'border-box'
+    });
+    let spin = null;
+    return {
+      el,
+      set(glyph, color) {
+        el.style.color = color;
+        if (glyph === 'spin' && !reduceMotion) {
+          el.innerText = '';
+          css(el, { border: `2px solid ${color}`, borderTopColor: 'transparent', borderRadius: '50%' });
+          if (!spin) {
+            spin = el.animate(
+              [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+              { duration: 800, iterations: Infinity, easing: 'linear' }
+            );
+          }
+        } else {
+          if (spin) { spin.cancel(); spin = null; }
+          css(el, { border: 'none', borderRadius: '0' });
+          el.innerText = glyph === 'spin' ? '…' : glyph;
+        }
+      }
+    };
+  }
 
   // Small press-in effect for clickable things
   function addPress(el) {
@@ -341,8 +405,33 @@ function createControlPanel() {
   const pillSpeed = document.createElement('span');
   css(pillSpeed, { fontSize: '11px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace', flexShrink: '0' });
 
+  // "AR" tag: shown on the minimized pill while auto Ready Up is on
+  const pillAuto = document.createElement('span');
+  pillAuto.innerText = 'AR';
+  pillAuto.title = 'Auto Ready Up is on';
+  css(pillAuto, {
+    display: 'none',
+    flexShrink: '0',
+    fontSize: '10px',
+    fontWeight: '800',
+    padding: '1px 5px',
+    borderRadius: '4px',
+    color: '#4ade80',
+    backgroundColor: 'rgba(34, 197, 94, 0.2)',
+    border: '1px solid rgba(34, 197, 94, 0.4)'
+  });
+
+  const pillIcon = makeStatusIcon(12);
+  pill.appendChild(pillIcon.el);
   pill.appendChild(pillText);
+  pill.appendChild(pillAuto);
   pill.appendChild(pillSpeed);
+
+  // Right-click the minimized pill to start/stop the bot
+  pill.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    toggleBot();
+  });
 
   titleGroup.appendChild(pulseDot);
   titleGroup.appendChild(title);
@@ -365,7 +454,7 @@ function createControlPanel() {
   let offsetX = 0, offsetY = 0;
 
   header.addEventListener('mousedown', (e) => {
-    if (buttonGroup.contains(e.target)) return;
+    if (e.button !== 0 || buttonGroup.contains(e.target)) return;
     clearTimeout(snapTimer);
     isDragging = true;
     moved = false;
@@ -424,12 +513,22 @@ function createControlPanel() {
 
   let settingsOpen = false;
 
+  function closeSettings() {
+    settingsOpen = false;
+    paintSettings();
+    gear.setActive(false);
+  }
+
+  // Close the settings panel on a click outside the HUD or on Esc
+  window.addEventListener('mousedown', (e) => {
+    if (settingsOpen && !hud.contains(e.target)) closeSettings();
+  }, { signal });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && settingsOpen) closeSettings();
+  }, { signal });
+
   function applyMinimized() {
-    if (isMinimized && settingsOpen) {
-      settingsOpen = false;
-      paintSettings();
-      gear.setActive(false);
-    }
+    if (isMinimized && settingsOpen) closeSettings();
     css(body, isMinimized
       ? { maxHeight: '0px', opacity: '0', visibility: 'hidden', paddingTop: '0px', paddingBottom: '0px' }
       : { maxHeight: '700px', opacity: '1', visibility: 'visible', paddingTop: '12px', paddingBottom: '12px' });
@@ -509,9 +608,49 @@ function createControlPanel() {
   barTrack.appendChild(barFill);
 
   statusBlock.appendChild(statusLabel);
-  statusBlock.appendChild(statusVal);
+  const statusIcon = makeStatusIcon(14);
+  const statusRow = document.createElement('div');
+  css(statusRow, { display: 'flex', alignItems: 'center', gap: '7px' });
+  statusRow.appendChild(statusIcon.el);
+  statusRow.appendChild(statusVal);
+  statusBlock.appendChild(statusRow);
   statusBlock.appendChild(timerRow);
   statusBlock.appendChild(barTrack);
+
+  // Pause banner: why the bot auto-paused, with a Resume button
+  const banner = document.createElement('div');
+  css(banner, {
+    display: 'none',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+    marginTop: '6px'
+  });
+  const bannerText = document.createElement('span');
+  css(bannerText, { fontSize: '11px', fontWeight: '600', lineHeight: '1.3', color: '#fca5a5' });
+  const resumeBtn = document.createElement('button');
+  resumeBtn.innerText = 'RESUME';
+  css(resumeBtn, {
+    flexShrink: '0',
+    padding: '4px 8px',
+    fontSize: '11px',
+    fontWeight: '800',
+    letterSpacing: '0.5px',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    transition: 'all 0.15s ease',
+    color: '#4ade80',
+    backgroundColor: 'rgba(34, 197, 94, 0.2)',
+    border: '1px solid rgba(34, 197, 94, 0.4)'
+  });
+  addPress(resumeBtn);
+  resumeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleBot();
+  });
+  banner.appendChild(bannerText);
+  banner.appendChild(resumeBtn);
+  statusBlock.appendChild(banner);
 
   let lastTimerKey = null;
   function renderTimer(force) {
@@ -604,6 +743,9 @@ function createControlPanel() {
     pillText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
     pillText.title = currentStatus.text; // full text on hover
     pillText.style.color = tone;
+    const glyph = statusGlyph(currentStatus.text);
+    statusIcon.set(glyph, tone);
+    pillIcon.set(glyph, tone);
 
     if (flash) {
       if (!reduceMotion) {
@@ -625,6 +767,8 @@ function createControlPanel() {
       toggleBtn.style.backgroundColor = '#dc2626';
       toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.4)';
     }
+    banner.style.display = !isBotEnabled && pauseReason ? 'flex' : 'none';
+    bannerText.innerText = pauseReason || '';
     syncPulse();
     renderStatus(false);
   };
@@ -659,6 +803,7 @@ function createControlPanel() {
   css(readyBadge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
 
   function renderReadyState() {
+    pillAuto.style.display = isAutoReadyEnabled ? 'inline-block' : 'none';
     if (isAutoReadyEnabled) {
       readyBadge.innerText = 'AUTO';
       css(readyBadge, {
@@ -830,42 +975,30 @@ function createControlPanel() {
   timeoutSection.appendChild(makeSectionHeader('JOIN TIMEOUT').row);
   timeoutSection.appendChild(timeoutSeg.bar);
 
-  // ON/OFF row for a boolean setting
-  function makeToggleRow(labelText, tip, key, onChange) {
-    const row = document.createElement('div');
-    row.title = tip;
-    css(row, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' });
-    const label = document.createElement('span');
-    label.innerText = labelText;
-    css(label, { fontSize: '11px', fontWeight: '800', color: '#cbd5e1', letterSpacing: '0.5px' });
-    const badge = document.createElement('span');
-    css(badge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
-    function paint() {
-      const on = settings[key];
-      badge.innerText = on ? 'ON' : 'OFF';
-      css(badge, on
-        ? { backgroundColor: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.4)' }
-        : { backgroundColor: 'rgba(148, 163, 184, 0.15)', color: '#cbd5e1', border: '1px solid rgba(148, 163, 184, 0.3)' });
-    }
-    row.addEventListener('click', (e) => {
-      e.stopPropagation();
-      saveSettings({ [key]: !settings[key] });
-      paint();
-      if (onChange) onChange();
-    });
-    row.appendChild(label);
-    row.appendChild(badge);
-    paint();
-    row.repaint = paint;
-    return row;
-  }
+  // Idle fade level
+  const fadeSection = document.createElement('div');
+  css(fadeSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
+  fadeSection.title = 'How much the HUD dims when idle';
 
-  const fadeRow = makeToggleRow('IDLE FADE', 'Dim the HUD when idle', 'idleFade', () => wake());
+  const fadeSeg = makeSegmented(
+    [
+      { label: 'Off', value: 'off', tip: 'Never dim' },
+      { label: 'Dim', value: 'dim', tip: 'Dim to 40%' },
+      { label: 'Faint', value: 'faint', tip: 'Dim to 15%' }
+    ],
+    (v) => {
+      saveSettings({ fadeLevel: v });
+      fadeSeg.setActive(v);
+      wake();
+    }
+  );
+  fadeSection.appendChild(makeSectionHeader('IDLE FADE').row);
+  fadeSection.appendChild(fadeSeg.bar);
 
   settingsPanel.appendChild(sizeSection);
   settingsPanel.appendChild(speedSection);
   settingsPanel.appendChild(timeoutSection);
-  settingsPanel.appendChild(fadeRow);
+  settingsPanel.appendChild(fadeSection);
 
   // Reset the HUD options (not the bot on/off state or match tracking)
   const resetBtn = document.createElement('button');
@@ -889,7 +1022,7 @@ function createControlPanel() {
   resetBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const patch = {};
-    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'idleFade']
+    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'fadeLevel']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
@@ -934,6 +1067,7 @@ function createControlPanel() {
   renderReadyState();
   sizeSeg.setActive(settings.size);
   timeoutSeg.setActive(settings.joinTimeoutMin);
+  fadeSeg.setActive(settings.fadeLevel);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
   // Re-apply every saved setting to the HUD (used when another tab changes them)
@@ -945,10 +1079,22 @@ function createControlPanel() {
     sizeSeg.setActive(settings.size);
     timeoutSeg.setActive(settings.joinTimeoutMin);
     updateActiveSpeed(clickIntervalMs, false);
-    fadeRow.repaint();
+    fadeSeg.setActive(settings.fadeLevel);
     wake(3000);
   }
   hudApi = { renderStatus, renderTimer, refresh };
+
+  // Entrance: fade and slide up on load
+  if (!reduceMotion) {
+    const k = SIZE_SCALE[settings.size] || 1;
+    hud.animate(
+      [
+        { opacity: 0, transform: `translateY(14px) scale(${k})` },
+        { opacity: 1, transform: `scale(${k})` }
+      ],
+      { duration: 350, easing: 'ease-out' }
+    );
+  }
   wake(3000);
 }
 
@@ -1125,6 +1271,7 @@ function start() {
       const on = settings.enabled === true;
       if (on === isBotEnabled) return;
       isBotEnabled = on;
+      pauseReason = null;
       if (!on) joinDeadline = null;
       if (typeof renderToggleState === 'function') renderToggleState();
       updateHUDStatus(on ? 'STANDBY' : 'PAUSED', on ? '#94a3b8' : '#ef4444');
