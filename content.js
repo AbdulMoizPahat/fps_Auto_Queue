@@ -1,7 +1,4 @@
 // --- Config ---
-const START_ENABLED = false;      // bot always starts OFF on page load (set true to auto-start)
-const AUTO_VOTE_SERVER = true;    // set false to stop the bot voting for a server
-
 const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
 const READY_DELAY_MAX = 3000;
 
@@ -10,11 +7,13 @@ const VOTE_DELAY_MIN = 700;       // ms, random delay before voting
 const VOTE_DELAY_MAX = 1500;
 const MY_MATCH_WINDOW = 5 * 60 * 1000; // match must open within 5 min of the Ready Up modal
 
-const JOIN_TIMEOUT_MS = 2 * 60 * 1000; // stop the bot if it can't get into the queue in 2 min
-
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
 
 const DEFAULTS = {
+  enabled: false,     // bot on/off, persisted across refreshes
+  joinTimeoutMin: 2,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
+  autoVote: true,     // auto-vote VOTE_SERVER on your match page
+  idleFade: true,     // dim the HUD when idle
   autoReady: true,
   delay: 250,
   size: 'M',
@@ -30,7 +29,7 @@ const BASE_TRANSITION = 'opacity 0.3s ease, border-color 0.3s ease, box-shadow 0
 
 // --- State ---
 let settings = { ...DEFAULTS };
-let isBotEnabled = START_ENABLED;
+let isBotEnabled = DEFAULTS.enabled;
 let isAutoReadyEnabled = DEFAULTS.autoReady;
 let clickIntervalMs = DEFAULTS.delay;
 let isMinimized = DEFAULTS.minimized;
@@ -42,9 +41,7 @@ let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
 
-let currentStatus = START_ENABLED
-  ? { text: 'STANDBY', color: '#94a3b8' }
-  : { text: 'PAUSED', color: '#ef4444' };
+let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 
 let renderToggleState = null;
 let hudApi = null;
@@ -97,10 +94,15 @@ function loadSettings(callback) {
       settings = { ...DEFAULTS, ...res };
       if (![250, 350, 500].includes(settings.delay)) settings.delay = 250;
       if (!SIZE_SCALE[settings.size]) settings.size = 'M';
+      if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = 2;
       if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
       isMinimized = settings.minimized;
+      isBotEnabled = settings.enabled === true;
+      currentStatus = isBotEnabled
+        ? { text: 'STANDBY', color: '#94a3b8' }
+        : { text: 'PAUSED', color: '#ef4444' };
       callback();
     });
   } catch (err) {
@@ -138,6 +140,7 @@ function currentTone() {
 
 function toggleBot() {
   isBotEnabled = !isBotEnabled;
+  saveSettings({ enabled: isBotEnabled });
   if (!isBotEnabled) joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(isBotEnabled ? 'STANDBY' : 'PAUSED', isBotEnabled ? '#94a3b8' : '#ef4444');
@@ -145,6 +148,7 @@ function toggleBot() {
 
 function pauseBot(reasonText) {
   isBotEnabled = false;
+  saveSettings({ enabled: false });
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
@@ -246,7 +250,7 @@ function createControlPanel() {
   function wake(ms = 2500) {
     clearTimeout(fadeTimer);
     hud.style.opacity = '1';
-    if (hovering || isDragging) return;
+    if (hovering || isDragging || !settings.idleFade) return;
     fadeTimer = setTimeout(() => { hud.style.opacity = '0.4'; }, ms);
   }
 
@@ -741,8 +745,97 @@ function createControlPanel() {
   speedSection.appendChild(speedHeader.row);
   speedSection.appendChild(speedSeg.bar);
 
+  // Join timeout
+  const timeoutSection = document.createElement('div');
+  css(timeoutSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
+  timeoutSection.title = 'Stop the bot if it cannot get into the queue in this time';
+
+  const timeoutSeg = makeSegmented(
+    [
+      { label: '1m', value: 1 },
+      { label: '2m', value: 2 },
+      { label: '5m', value: 5 },
+      { label: 'Off', value: 0 }
+    ],
+    (v) => {
+      saveSettings({ joinTimeoutMin: v });
+      joinDeadline = null; // restarts on the next Play click
+      timeoutSeg.setActive(v);
+    }
+  );
+  timeoutSection.appendChild(makeSectionHeader('JOIN TIMEOUT').row);
+  timeoutSection.appendChild(timeoutSeg.bar);
+
+  // ON/OFF row for a boolean setting
+  function makeToggleRow(labelText, tip, key, onChange) {
+    const row = document.createElement('div');
+    row.title = tip;
+    css(row, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' });
+    const label = document.createElement('span');
+    label.innerText = labelText;
+    css(label, { fontSize: '11px', fontWeight: '800', color: '#cbd5e1', letterSpacing: '0.5px' });
+    const badge = document.createElement('span');
+    css(badge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
+    function paint() {
+      const on = settings[key];
+      badge.innerText = on ? 'ON' : 'OFF';
+      css(badge, on
+        ? { backgroundColor: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.4)' }
+        : { backgroundColor: 'rgba(148, 163, 184, 0.15)', color: '#cbd5e1', border: '1px solid rgba(148, 163, 184, 0.3)' });
+    }
+    row.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveSettings({ [key]: !settings[key] });
+      paint();
+      if (onChange) onChange();
+    });
+    row.appendChild(label);
+    row.appendChild(badge);
+    paint();
+    row.repaint = paint;
+    return row;
+  }
+
+  const voteRow = makeToggleRow('AUTO VOTE SERVER', `Votes ${VOTE_SERVER} on your match page`, 'autoVote');
+  const fadeRow = makeToggleRow('IDLE FADE', 'Dim the HUD when idle', 'idleFade', () => wake());
+
   settingsPanel.appendChild(sizeSection);
   settingsPanel.appendChild(speedSection);
+  settingsPanel.appendChild(timeoutSection);
+  settingsPanel.appendChild(voteRow);
+  settingsPanel.appendChild(fadeRow);
+
+  // Reset the HUD options (not the bot on/off state or match tracking)
+  const resetBtn = document.createElement('button');
+  resetBtn.innerText = 'RESET SETTINGS';
+  resetBtn.title = 'Restore size, speed, timeout, toggles and position to defaults';
+  css(resetBtn, {
+    width: '100%',
+    padding: '7px 0',
+    fontSize: '11px',
+    fontWeight: '800',
+    letterSpacing: '0.5px',
+    borderRadius: '6px',
+    border: '1px solid rgba(255, 255, 255, 0.18)',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    color: '#cbd5e1',
+    cursor: 'pointer',
+    transition: 'all 0.15s ease'
+  });
+  resetBtn.addEventListener('mouseenter', () => css(resetBtn, { borderColor: '#ef4444', color: '#ef4444' }));
+  resetBtn.addEventListener('mouseleave', () => css(resetBtn, { borderColor: 'rgba(255, 255, 255, 0.18)', color: '#cbd5e1' }));
+  resetBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const patch = {};
+    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'autoVote', 'idleFade']
+      .forEach((k) => { patch[k] = DEFAULTS[k]; });
+    saveSettings(patch);
+    isAutoReadyEnabled = settings.autoReady;
+    clickIntervalMs = settings.delay;
+    isMinimized = settings.minimized;
+    refresh();
+  });
+  settingsPanel.appendChild(resetBtn);
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
@@ -777,9 +870,23 @@ function createControlPanel() {
   // Remaining initial renders
   renderReadyState();
   sizeSeg.setActive(settings.size);
+  timeoutSeg.setActive(settings.joinTimeoutMin);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
-  hudApi = { renderStatus, renderTimer };
+  // Re-apply every saved setting to the HUD (used when another tab changes them)
+  function refresh() {
+    applyMinimized();
+    applySize();
+    if (!isDragging) applyAnchor(settings.hudSide);
+    renderReadyState();
+    sizeSeg.setActive(settings.size);
+    timeoutSeg.setActive(settings.joinTimeoutMin);
+    updateActiveSpeed(clickIntervalMs, false);
+    voteRow.repaint();
+    fadeRow.repaint();
+    wake(3000);
+  }
+  hudApi = { renderStatus, renderTimer, refresh };
   wake(3000);
 }
 
@@ -804,8 +911,7 @@ function findPlayButton() {
 // Finds the leaf element whose text is exactly the server name (e.g. "Dubai").
 // A click on it bubbles up to the card's own click handler.
 function findServerCard() {
-  const root = document.querySelector('main') || document.body;
-  for (const el of root.querySelectorAll('*')) {
+  for (const el of document.body.querySelectorAll('*')) {
     if (el.closest('#aq-hud') || el.children.length > 0) continue;
     if ((el.textContent || '').trim().toUpperCase() !== VOTE_SERVER) continue;
     if (!isVisible(el)) continue;
@@ -837,21 +943,35 @@ function bindMyMatch() {
   const fresh = Date.now() - settings.lastReadyAt < MY_MATCH_WINDOW;
   if (fresh && settings.boundReadyAt !== settings.lastReadyAt) {
     saveSettings({ myMatchId: id, boundReadyAt: settings.lastReadyAt });
+    console.log(`[AutoQueue] Bound match ${id} as yours.`);
   }
+}
+
+let lastVoteNote = '';
+function voteNote(msg) {
+  if (msg === lastVoteNote) return;
+  lastVoteNote = msg;
+  console.log(`[AutoQueue] Vote skipped: ${msg}`);
 }
 
 // Votes for VOTE_SERVER once, only in your own match. Returns a status override or null.
 function handleServerVote() {
-  if (!AUTO_VOTE_SERVER) return null;
+  if (!settings.autoVote) return null;
   const id = currentMatchId();
-  if (!id || settings.myMatchId !== id) return null; // not your match: never click
+  if (!id || settings.myMatchId !== id) {
+    voteNote(`match ${id} is not bound as yours (myMatchId=${settings.myMatchId})`);
+    return null; // not your match: never click
+  }
 
   if (settings.votedMatchId === id) {
     return { text: `VOTED ${VOTE_SERVER}`, color: '#22c55e' };
   }
 
   const card = findServerCard();
-  if (!card) return null; // server not listed: do nothing
+  if (!card) {
+    voteNote(`no usable "${VOTE_SERVER}" card found`);
+    return null; // server not listed: do nothing
+  }
 
   const now = Date.now();
   if (voteClickAt === null) {
@@ -869,7 +989,7 @@ function handleServerVote() {
 // --- Single Main Loop ---
 function runTick() {
   const onMatch = window.location.pathname.includes('/match/');
-  const readyBtn = onMatch ? null : findReadyButton();
+  const readyBtn = findReadyButton();
 
   if (!readyBtn) {
     // Reset ready state whenever the modal is gone (runs regardless of bot state)
@@ -883,8 +1003,9 @@ function runTick() {
   // The join timeout only runs while the bot is actively trying to join from the queue page
   if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
 
-  // Match pages: never press Play/Ready here. Only status, plus the one-time server vote.
-  if (onMatch) {
+  // Match pages: never press Play here. Only status, the one-time server vote, and Ready Up
+  // (when a Ready Up button is showing, fall through to the shared Ready Up handling below).
+  if (onMatch && !readyBtn) {
     bindMyMatch();
     if (isBotEnabled) {
       const phase = detectMatchPhase();
@@ -971,7 +1092,7 @@ function runTick() {
 
   const playBtn = findPlayButton();
   if (playBtn) {
-    if (joinDeadline === null) joinDeadline = now + JOIN_TIMEOUT_MS; // first Play click starts the clock
+    if (joinDeadline === null && settings.joinTimeoutMin > 0) joinDeadline = now + settings.joinTimeoutMin * 60000; // first Play click starts the clock
     updateHUDStatus('JOINING QUEUE...', '#eab308');
     playBtn.click();
     lastClickTime = now;
@@ -998,6 +1119,33 @@ function queueTick() {
 
 function start() {
   createControlPanel();
+
+  // Live sync: follow any setting changed in another tab (our own writes already match, so they are skipped)
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      let changed = false;
+      for (const [key, { newValue }] of Object.entries(changes)) {
+        if (!(key in DEFAULTS) || newValue === undefined || settings[key] === newValue) continue;
+        settings[key] = newValue;
+        changed = true;
+      }
+      if (changed) {
+        isAutoReadyEnabled = settings.autoReady;
+        clickIntervalMs = settings.delay;
+        isMinimized = settings.minimized;
+        if (hudApi) hudApi.refresh();
+      }
+      const on = settings.enabled === true;
+      if (on === isBotEnabled) return;
+      isBotEnabled = on;
+      if (!on) joinDeadline = null;
+      if (typeof renderToggleState === 'function') renderToggleState();
+      updateHUDStatus(on ? 'STANDBY' : 'PAUSED', on ? '#94a3b8' : '#ef4444');
+    });
+  } catch (err) {
+    console.warn('[AutoQueue] Live sync unavailable:', err.message);
+  }
 
   // Throttled: many DOM mutations collapse into one tick
   new MutationObserver((mutations) => {
