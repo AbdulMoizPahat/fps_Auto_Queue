@@ -52,13 +52,12 @@ const PAUSE_REASONS = {
   'JOIN TIMEOUT (PAUSED)': 'Could not get into a queue in time.'
 };
 
-// Status icon: a spinner while the bot is busy, otherwise a glyph
+// Status icon: spinner while busy, pulsing dot when waiting/needs you, tick when done, none otherwise
 function statusGlyph(text) {
-  if (/BANNED|LEFT QUEUE|TIMEOUT|MANUAL/.test(text)) return '!';
-  if (text === 'PAUSED') return '‖';
-  if (/READIED|FINISHED/.test(text) || text === 'IN QUEUE') return '✓';
   if (/JOINING|READYING|WAITING/.test(text)) return 'spin';
-  return '●';
+  if (text === 'IN QUEUE' || /MANUAL/.test(text)) return 'pulse';
+  if (/READIED|FINISHED/.test(text)) return '✓';
+  return ''; // PAUSED, STANDBY, BANNED, etc: no icon (the header dot already shows state)
 }
 
 // Short labels so the minimized pill never truncates
@@ -273,7 +272,7 @@ function createControlPanel() {
   hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
 
-  // Small icon next to a status: spinner while busy, otherwise a glyph
+  // Small icon next to a status: spinner while busy, pulsing dot, tick, or hidden
   function makeStatusIcon(size) {
     const el = document.createElement('span');
     css(el, {
@@ -288,23 +287,35 @@ function createControlPanel() {
       lineHeight: '1',
       boxSizing: 'border-box'
     });
-    let spin = null;
+    let anim = null;
     return {
       el,
       set(glyph, color) {
+        if (anim) { anim.cancel(); anim = null; }
+        el.style.display = glyph ? 'inline-flex' : 'none';
         el.style.color = color;
         if (glyph === 'spin' && !reduceMotion) {
           el.innerText = '';
-          css(el, { border: `2px solid ${color}`, borderTopColor: 'transparent', borderRadius: '50%' });
-          if (!spin) {
-            spin = el.animate(
-              [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-              { duration: 800, iterations: Infinity, easing: 'linear' }
+          css(el, { border: `2px solid ${color}`, borderTopColor: 'transparent', borderRadius: '50%', backgroundColor: 'transparent' });
+          anim = el.animate(
+            [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+            { duration: 800, iterations: Infinity, easing: 'linear' }
+          );
+        } else if (glyph === 'pulse') {
+          el.innerText = '';
+          css(el, { border: 'none', borderRadius: '50%', backgroundColor: color });
+          if (!reduceMotion) {
+            anim = el.animate(
+              [
+                { transform: 'scale(0.4)', opacity: 0.5 },
+                { transform: 'scale(0.8)', opacity: 1 },
+                { transform: 'scale(0.4)', opacity: 0.5 }
+              ],
+              { duration: 1400, iterations: Infinity, easing: 'ease-in-out' }
             );
           }
         } else {
-          if (spin) { spin.cancel(); spin = null; }
-          css(el, { border: 'none', borderRadius: '0' });
+          css(el, { border: 'none', borderRadius: '0', backgroundColor: 'transparent' });
           el.innerText = glyph === 'spin' ? '…' : glyph;
         }
       }
@@ -745,7 +756,7 @@ function createControlPanel() {
     pillText.style.color = tone;
     const glyph = statusGlyph(currentStatus.text);
     statusIcon.set(glyph, tone);
-    pillIcon.set(glyph, tone);
+    pillIcon.set(glyph === 'pulse' ? '' : glyph, tone); // header dot already pulses when minimized
 
     if (flash) {
       if (!reduceMotion) {
