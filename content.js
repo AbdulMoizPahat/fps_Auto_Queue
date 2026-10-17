@@ -122,10 +122,6 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.run::before{animation:aq-breathe 2.4s ease-in-out infinite}
 @keyframes aq-breathe{50%{opacity:.4}}
 
-/* glint sweep (animated from JS) */
-.hud::after{content:'';position:absolute;inset:0;pointer-events:none;
-  background:linear-gradient(105deg,transparent 40%,rgba(255,255,255,.14) 50%,transparent 60%);transform:translateX(-120%)}
-
 /* heartbeat trace along the bottom edge */
 .trace{position:absolute;right:0;bottom:0;width:248px;height:10px;pointer-events:none;opacity:.9;
   -webkit-mask-image:linear-gradient(90deg,transparent,#000 45%);mask-image:linear-gradient(90deg,transparent,#000 45%)}
@@ -149,7 +145,8 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .min .hdr{border-bottom-color:transparent}
 .ring{display:flex;flex-shrink:0;width:28px;height:28px}
 .ring svg{width:100%;height:100%;overflow:visible}
-.tick{stroke:rgba(255,255,255,.14);stroke-width:2;stroke-linecap:round;transition:stroke .25s ease}
+.tick{stroke:rgba(255,255,255,.14);stroke-width:2.6;stroke-linecap:round;transition:stroke .25s ease,filter .25s ease}
+.tick.lit{filter:drop-shadow(0 0 3px var(--rc,#38bdf8))}
 .halo{fill:none;stroke:var(--tone);stroke-width:1;opacity:.3;transition:stroke .3s ease}
 .dot{fill:var(--tone);filter:drop-shadow(0 0 4px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
 .ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
@@ -252,6 +249,18 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   border-color:color-mix(in srgb,var(--tone) 70%,transparent);
   box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 16px color-mix(in srgb,var(--tone) 40%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
 .hud[data-skin=neon].drag{box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 28px color-mix(in srgb,var(--tone) 55%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
+
+.inner{width:100%}
+
+/* RESUME nudge while the pause banner is showing */
+@keyframes aq-nudge{
+  0%,100%{box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25),0 0 0 0 rgba(34,197,94,.55)}
+  60%{box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25),0 0 0 6px rgba(34,197,94,0)}}
+.bwrap.show .resume{animation:aq-nudge 1.6s ease-out infinite}
+
+/* pill breathing glow while running */
+@keyframes aq-glow{50%{box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6),0 0 16px color-mix(in srgb,var(--tone) 50%,transparent)}}
+.hud.run.min:not([data-skin=neon]){animation:aq-glow 3s ease-in-out infinite}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
@@ -369,9 +378,6 @@ function createControlPanel() {
   root.append(h('style', '', { textContent: HUD_CSS }), hud, tipEl);
 
   // --- Positioning ---
-  // The HUD is anchored to the BOTTOM edge plus the left or right edge, and scaled from that
-  // corner. Anchoring (instead of saved pixel coordinates) keeps it docked at any zoom or
-  // window size, and makes minimize/expand/size changes grow upward from the bottom.
   let snapTimer = null;
   let isDragging = false;
   let lift = 0; // px the HUD is nudged up to clear site UI
@@ -394,7 +400,6 @@ function createControlPanel() {
     hud.style.transform = `scale(${SIZE_SCALE[settings.size] || 1})`;
   }
 
-  // Free positioning, used only while dragging (transform origin is top-left then)
   function clampPosition(left, top) {
     const pad = 12;
     const r = hud.getBoundingClientRect();
@@ -411,15 +416,14 @@ function createControlPanel() {
     applyAnchor(DEFAULTS.hudSide);
   }
 
-  // On release: glide to the nearest bottom corner, then switch back to the bottom anchor
   function snapToCorner(flick) {
     const rect = hud.getBoundingClientRect();
-    const k = SIZE_SCALE[settings.size] || 1; // settled size (the rect is still lifted)
+    const k = SIZE_SCALE[settings.size] || 1;
     const side = flick || (rect.left + rect.width / 2 < window.innerWidth / 2 ? 'left' : 'right');
     const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - hud.offsetWidth * k - DOCK_PAD.right;
     const targetTop = window.innerHeight - hud.offsetHeight * k - DOCK_PAD.bottom;
 
-    const spring = 'cubic-bezier(.34, 1.56, .64, 1)'; // slight overshoot
+    const spring = 'cubic-bezier(.34, 1.56, .64, 1)';
     hud.style.transition = `${BASE_TRANSITION}, left 0.35s ${spring}, top 0.35s ${spring}`;
     css(hud, { left: `${targetLeft}px`, top: `${targetTop}px`, right: 'auto', bottom: 'auto' });
     saveSettings({ hudSide: side });
@@ -427,7 +431,10 @@ function createControlPanel() {
     clearTimeout(snapTimer);
     snapTimer = setTimeout(() => {
       hud.style.transition = '';
-      if (!isDragging) applyAnchor(settings.hudSide);
+      if (!isDragging) {
+        applyAnchor(settings.hudSide);
+        if (!reduceMotion) hud.animate([{ scale: '1.07 0.88' }, { scale: '0.97 1.04', offset: 0.5 }, { scale: '1 1' }], { duration: 420, easing: 'ease-out' });
+      }
     }, 380);
   }
 
@@ -442,7 +449,7 @@ function createControlPanel() {
     fadeTimer = setTimeout(() => { hud.style.opacity = String(FADE_OPACITY[settings.fadeLevel]); }, ms);
   }
 
-  hud.addEventListener('mouseenter', () => { hovering = true; wake(); glint(); islandSync(); });
+  hud.addEventListener('mouseenter', () => { hovering = true; wake(); islandSync(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); islandSync(); });
   hud.addEventListener('focusin', () => islandSync());
   hud.addEventListener('focusout', () => setTimeout(islandSync));
@@ -482,7 +489,6 @@ function createControlPanel() {
   hud.addEventListener('mouseleave', hideTip);
   hud.addEventListener('mousedown', hideTip);
 
-  // Small icon next to the status: spinner while busy, tick, or hidden
   function makeStatusIcon(size) {
     const el = h('span');
     css(el, {
@@ -519,7 +525,6 @@ function createControlPanel() {
     };
   }
 
-  // Click ripple (coordinates are un-scaled so it also works at M/L sizes)
   function addRipple(btn) {
     btn.addEventListener('pointerdown', (e) => {
       if (reduceMotion) return;
@@ -541,7 +546,6 @@ function createControlPanel() {
     });
   }
 
-  // Digit roll: only the digits that changed slide in from below
   function setRoll(el, text) {
     if (el._t === text) return;
     const prev = el._t;
@@ -557,7 +561,6 @@ function createControlPanel() {
     });
   }
 
-  // Minimized pill hugs its content; expanded uses the CSS width. The width transition morphs between them.
   function pillWidth() {
     const kids = [...header.children].filter((c) => c.offsetWidth > 0);
     const w = kids.reduce((sum, c) => sum + c.offsetWidth, 0) + (kids.length - 1) * 6 + 24;
@@ -576,7 +579,6 @@ function createControlPanel() {
   // --- Header: ring + status + minimized extras + gear + minimize ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  // Reactor ring: pulsing core, 12 ticks that go dark clockwise as the join timeout runs out
   const ring = h('span', 'ring', { tip: 'Bot state' });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
   ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="halo" cx="14" cy="14" r="6.5"/><circle class="ping" cx="14" cy="14" r="4"/><circle class="dot" cx="14" cy="14" r="4"/></svg>`;
@@ -589,14 +591,12 @@ function createControlPanel() {
   const statusText = h('span', 'stext');
   statusWrap.append(statusIcon.el, statusText);
 
-  // Right-click the minimized header to start/stop the bot
   statusWrap.addEventListener('contextmenu', (e) => {
     if (!collapsed()) return;
     e.preventDefault();
     toggleBot();
   });
 
-  // Minimized-only extras: "AUTO" tag and click speed / join countdown
   const arTag = h('span', 'hx tag', { innerText: 'AUTO', tip: 'Auto-Ready is ON: the bot clicks Ready Up for you' });
   const hdrTimer = h('span', 'hx num');
 
@@ -606,10 +606,10 @@ function createControlPanel() {
 
   header.append(ring, statusWrap, arTag, hdrTimer, gear, min);
 
-  // --- Dragging (snaps to the nearest bottom corner on release) ---
+  // --- Dragging ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
-  let vx = 0, lastMoveAt = 0, tiltTimer = null; // drag velocity, for tilt and flick-to-dock
+  let vx = 0, lastMoveAt = 0, tiltTimer = null;
 
   header.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
@@ -624,7 +624,6 @@ function createControlPanel() {
     const rect = hud.getBoundingClientRect();
     offsetX = e.clientX - rect.left;
     offsetY = e.clientY - rect.top;
-    // Switch to top-left positioning at the exact same visual spot while dragging
     css(hud, {
       left: `${rect.left}px`,
       top: `${rect.top}px`,
@@ -656,13 +655,13 @@ function createControlPanel() {
     header.style.cursor = '';
     const flicked = performance.now() - lastMoveAt < 80 && Math.abs(vx) > 6;
     if (moved) snapToCorner(flicked ? (vx > 0 ? 'right' : 'left') : null);
-    else applyAnchor(settings.hudSide); // plain click: go back to the bottom anchor
+    else applyAnchor(settings.hudSide);
     wake(1200);
   }, { signal });
 
   header.addEventListener('dblclick', (e) => {
     if (e.target.closest('button')) return;
-    if (isMinimized && !settings.island) { // double-click the pill to expand
+    if (isMinimized && !settings.island) {
       isMinimized = false;
       saveSettings({ minimized: false });
       applyMinimized();
@@ -671,7 +670,7 @@ function createControlPanel() {
     }
   });
 
-  // --- Hotkey: Alt+Q toggles the bot ---
+  // --- Hotkey: Alt+Q ---
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyQ') {
@@ -693,7 +692,6 @@ function createControlPanel() {
     gear.classList.remove('on');
   }
 
-  // Close the settings panel on a click outside the HUD or on Esc
   window.addEventListener('mousedown', (e) => {
     if (settingsOpen && !e.composedPath().includes(hud)) closeSettings();
   }, { signal });
@@ -701,8 +699,18 @@ function createControlPanel() {
     if (e.key === 'Escape' && settingsOpen) closeSettings();
   }, { signal });
 
+  let wasCollapsed = null;
+  function unfold() {
+    [gear, ...body.children].forEach((el, i) => el.animate(
+      [{ opacity: 0, transform: 'translateY(-8px) scale(.96)' }, { opacity: 1, transform: 'none' }],
+      { duration: 320, delay: i * 55, easing: 'cubic-bezier(.34,1.56,.64,1)', fill: 'backwards' }
+    ));
+  }
+
   function applyMinimized(instant) {
     const c = collapsed();
+    if (wasCollapsed === true && !c && !reduceMotion) unfold();
+    wasCollapsed = c;
     if (c && settingsOpen) closeSettings();
     hud.classList.toggle('min', c);
     hud.classList.toggle('island', settings.island);
@@ -717,7 +725,6 @@ function createControlPanel() {
     fitWidth(instant);
   }
 
-  // --- Island: idle pill that opens on hover, or when it needs you (manual Ready Up, auto-pause) ---
   let islandTimer = null;
   function needsAttention() {
     return (!isBotEnabled && !!pauseReason) || currentStatus.text === 'READY UP (MANUAL)';
@@ -730,7 +737,6 @@ function createControlPanel() {
     islandTimer = setTimeout(() => { islandAwake = hold; applyMinimized(); }, hold ? 90 : 1500);
   }
 
-  // The HUD is anchored to the bottom, so it collapses down and expands upward on its own
   min.addEventListener('click', (e) => {
     e.stopPropagation();
     isMinimized = !isMinimized;
@@ -738,7 +744,6 @@ function createControlPanel() {
     applyMinimized();
   });
 
-  // Pause banner: why the bot auto-paused, with a Resume button
   const bwrap = h('div', 'bwrap');
   const banner = h('div', 'banner');
   const bannerText = h('span');
@@ -750,7 +755,6 @@ function createControlPanel() {
   banner.append(bannerText, resumeBtn);
   bwrap.appendChild(banner);
 
-  // Main row: START/STOP + join countdown + Ready Up mode chip
   const row = h('div', 'row');
 
   const toggleBtn = h('button', 'go', { tip: 'Start / stop the bot (Alt+Q)' });
@@ -758,7 +762,21 @@ function createControlPanel() {
   toggleBtn.appendChild(toggleLabel);
   toggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    const next = !isBotEnabled;
     toggleBot();
+    if (reduceMotion) return;
+    const r = toggleBtn.getBoundingClientRect();
+    const k = r.width / toggleBtn.offsetWidth || 1;
+    const x = e.detail ? (e.clientX - r.left) / k : toggleBtn.offsetWidth / 2;
+    const y = e.detail ? (e.clientY - r.top) / k : toggleBtn.offsetHeight / 2;
+    const fill = h('span');
+    css(fill, { position: 'absolute', inset: '0', pointerEvents: 'none', background: next ? '#dc2626' : '#16a34a' });
+    toggleBtn.prepend(fill);
+    toggleBtn.classList.toggle('stop', !isBotEnabled);
+    fill.animate(
+      [{ clipPath: `circle(0px at ${x}px ${y}px)` }, { clipPath: `circle(${toggleBtn.offsetWidth}px at ${x}px ${y}px)` }],
+      { duration: 380, easing: 'ease-out' }
+    ).onfinish = () => { fill.remove(); toggleBtn.classList.toggle('stop', isBotEnabled); };
   });
 
   const bodyTimer = h('span', 'num timer', {
@@ -766,7 +784,6 @@ function createControlPanel() {
     tip: 'The bot stops itself if it cannot get into the queue before this runs out'
   });
 
-  // Green = the bot clicks Ready Up for you, grey = you click it yourself
   const readyChip = h('button', 'chip', { textContent: 'AUTO-READY' });
   readyChip.setAttribute('role', 'switch');
   readyChip.addEventListener('click', (e) => {
@@ -778,7 +795,6 @@ function createControlPanel() {
 
   row.append(toggleBtn, bodyTimer, readyChip);
 
-  // Magnetic START/STOP: leans up to 4px toward the cursor
   toggleBtn.addEventListener('pointermove', (e) => {
     if (reduceMotion) return;
     const r = toggleBtn.getBoundingClientRect();
@@ -790,6 +806,12 @@ function createControlPanel() {
   [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
 
   let pulseAnim = null;
+  let panic = false;
+  function setPanic(on) {
+    if (on === panic) return;
+    panic = on;
+    if (pulseAnim) pulseAnim.playbackRate = on ? 2.4 : 1;
+  }
   function syncPulse() {
     if (isBotEnabled && !reduceMotion) {
       if (!pulseAnim) {
@@ -801,6 +823,7 @@ function createControlPanel() {
           ],
           { duration: 1600, iterations: Infinity, easing: 'ease-in-out' }
         );
+        pulseAnim.playbackRate = panic ? 2.4 : 1;
       }
     } else if (pulseAnim) {
       pulseAnim.cancel();
@@ -808,13 +831,13 @@ function createControlPanel() {
     }
   }
 
-  // Heartbeat trace: beats while the bot runs, bigger spike on each click, flat when paused
+  // Heartbeat trace: beats while the bot runs, flat when paused
   const trace = h('canvas', 'trace');
   trace.width = 248;
   trace.height = 10;
   const tctx = trace.getContext('2d');
   const BEAT = [0, 0.15, 0, -0.15, 0.8, -0.35, 0, 0.2, 0.1, 0];
-  const samples = new Array(124).fill(0); // 2px per sample
+  const samples = new Array(124).fill(0);
   let queue = [];
   let nextBeat = 0;
   let lastStep = 0;
@@ -837,10 +860,18 @@ function createControlPanel() {
     traceRaf = requestAnimationFrame(traceStep);
     if (t - lastStep < 45) return;
     lastStep = t;
-    if (!queue.length && t >= nextBeat) { queue = [...BEAT]; nextBeat = t + 1400; }
+    if (!queue.length && t >= nextBeat) { queue = [...BEAT]; nextBeat = t + (panic ? 600 : 1400); }
     samples.shift();
     samples.push(queue.length ? queue.shift() : 0);
     drawTrace();
+  }
+
+  function flatStep(t) {
+    if (t - lastStep < 45) { traceRaf = requestAnimationFrame(flatStep); return; }
+    lastStep = t;
+    for (let i = 0; i < 3; i++) { samples.shift(); samples.push(queue.length ? queue.shift() : 0); }
+    drawTrace();
+    traceRaf = queue.length || samples.some(Boolean) ? requestAnimationFrame(flatStep) : 0;
   }
 
   function syncTrace() {
@@ -848,6 +879,9 @@ function createControlPanel() {
     traceRaf = 0;
     if (isBotEnabled && !reduceMotion) {
       traceRaf = requestAnimationFrame(traceStep);
+    } else if (!reduceMotion && samples.some(Boolean)) {
+      queue = [0.9, 0.3, -0.7, -0.3, 0, 0, 0, 0];
+      traceRaf = requestAnimationFrame(flatStep);
     } else {
       samples.fill(0);
       queue = [];
@@ -859,16 +893,6 @@ function createControlPanel() {
     if (traceRaf) queue = BEAT.map((v) => v * 1.3);
   }
 
-  // One glint sweep across the glass (throttled)
-  let lastGlint = 0;
-  function glint() {
-    const now = performance.now();
-    if (reduceMotion || now - lastGlint < 1500) return;
-    lastGlint = now;
-    hud.animate([{ transform: 'translateX(-120%)' }, { transform: 'translateX(120%)' }], { duration: 750, easing: 'ease-in-out', pseudoElement: '::after' });
-  }
-
-  // Quick horizontal shake (auto-pause)
   function shake() {
     if (reduceMotion) return;
     hud.animate([{ translate: '0px' }, { translate: '-6px' }, { translate: '5px' }, { translate: '-3px' }, { translate: '2px' }, { translate: '0px' }], { duration: 380, easing: 'ease-out' });
@@ -880,27 +904,29 @@ function createControlPanel() {
     hud.style.setProperty('--tone', tone);
     hud.classList.toggle('busy', /JOINING|IN QUEUE/.test(currentStatus.text));
     statusText.innerText = label;
-    statusWrap.dataset.tip = currentStatus.text; // full text on hover
+    statusWrap.dataset.tip = currentStatus.text;
     const glyph = statusGlyph(currentStatus.text);
-    statusIcon.set(glyph === 'pulse' ? '' : glyph, tone); // the ring dot already pulses
+    statusIcon.set(glyph === 'pulse' ? '' : glyph, tone);
     fitWidth();
 
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
       if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
-      glint();
       wake(3000);
     }
     if (!traceRaf) drawTrace();
     islandSync();
   }
 
+  let wasOn = false;
   renderToggleState = function () {
+    if (isBotEnabled && !wasOn) bootUp();
+    wasOn = isBotEnabled;
     setRoll(toggleLabel, isBotEnabled ? 'STOP' : 'START');
     toggleBtn.classList.toggle('stop', isBotEnabled);
     bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
-    if (pauseReason) bannerText.innerText = pauseReason; // keep the text while it slides out
-    hud.classList.toggle('off', !isBotEnabled && !pauseReason); // grey out when simply offline
+    if (pauseReason) bannerText.innerText = pauseReason;
+    hud.classList.toggle('off', !isBotEnabled && !pauseReason);
     hud.classList.toggle('run', isBotEnabled);
     syncPulse();
     syncTrace();
@@ -919,8 +945,33 @@ function createControlPanel() {
 
   let lastTimerKey = null;
   let lastRingKey = '';
+  let lastLit = 0;
+
+  const popTick = (t, delay) => t.animate(
+    [{ stroke: '#fff', strokeWidth: 4, filter: 'drop-shadow(0 0 4px #fff)' }, { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' }],
+    { duration: 450, delay, easing: 'ease-out' }
+  );
+
+  function bootUp() {
+    if (reduceMotion) return;
+    ticks.forEach((t, i) => t.animate(
+      [
+        { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' },
+        { stroke: '#4ade80', strokeWidth: 3.6, filter: 'drop-shadow(0 0 4px #4ade80)', offset: 0.2 },
+        { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' }
+      ],
+      { duration: 520, delay: i * 45, easing: 'ease-out' }
+    ));
+    if (hud.dataset.skin === 'neon') {
+      const on = getComputedStyle(hud).boxShadow;
+      const f = [['none', 0], [on, 0.1], ['none', 0.2], [on, 0.35], ['none', 0.45], [on, 0.6], [on, 1]];
+      hud.animate(f.map(([boxShadow, offset]) => ({ boxShadow, offset, easing: 'steps(1)' })), { duration: 700 });
+    } else {
+      hud.animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
+    }
+  }
+
   function renderTimer(force) {
-    // Ring: ticks go dark clockwise as the join timeout runs out (red in the last 10s)
     let text = null;
     let urgent = false;
     let lit = 0;
@@ -931,11 +982,21 @@ function createControlPanel() {
       urgent = secs <= 10;
       lit = Math.ceil(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * TICKS);
     }
+    setPanic(urgent);
     const ringColor = urgent ? '#ef4444' : '#38bdf8';
     const ringKey = `${lit}|${ringColor}`;
     if (ringKey !== lastRingKey) {
       lastRingKey = ringKey;
-      ticks.forEach((t, i) => { t.style.stroke = i >= TICKS - lit ? ringColor : ''; });
+      ring.style.setProperty('--rc', ringColor);
+      if (!reduceMotion && lit < lastLit) {
+        for (let i = TICKS - lastLit; i < TICKS - lit; i++) popTick(ticks[i], (i - (TICKS - lastLit)) * 30);
+      }
+      lastLit = lit;
+      ticks.forEach((t, i) => {
+        const on = i >= TICKS - lit;
+        t.style.stroke = on ? ringColor : '';
+        t.classList.toggle('lit', on);
+      });
     }
     const key = `${text}|${clickIntervalMs}`;
     if (!force && key === lastTimerKey) return;
@@ -949,7 +1010,7 @@ function createControlPanel() {
     hdrTimer.style.color = text ? hot : '#38bdf8';
   }
 
-  // --- Settings panel (opened with the gear): label-left, control-right rows ---
+  // --- Settings panel ---
   function makeRow(label, tip, items, onPick, def) {
     const r = h('div', 'srow', { tip: `${tip} (double-click to reset)` });
     r.appendChild(h('span', 'slabel', { innerText: label }));
@@ -1014,7 +1075,7 @@ function createControlPanel() {
     ],
     (v) => {
       saveSettings({ joinTimeoutMin: v });
-      joinDeadline = null; // restarts on the next Play click
+      joinDeadline = null;
       timeoutSeg.setActive(v);
     },
     DEFAULTS.joinTimeoutMin
@@ -1038,13 +1099,35 @@ function createControlPanel() {
     [{ label: 'On', value: true }, { label: 'Off', value: false }],
     (v) => {
       saveSettings({ island: v });
-      islandAwake = true; // we are interacting right now; it collapses after you leave
+      islandAwake = true;
       applyMinimized();
       islandSeg.setActive(v);
       islandSync();
     },
     DEFAULTS.island
   );
+
+  let revealing = false;
+  function skinReveal() {
+    if (reduceMotion || revealing) return applySkin();
+    const snap = (z) => {
+      const cs = getComputedStyle(hud);
+      const d = h('div');
+      css(d, { position: 'absolute', inset: '0', zIndex: z, pointerEvents: 'none', backgroundImage: cs.backgroundImage, backgroundColor: cs.backgroundColor });
+      hud.appendChild(d);
+      return d;
+    };
+    revealing = true;
+    const before = snap('-2');
+    applySkin();
+    const after = snap('-1');
+    hud.style.background = 'none';
+    const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
+    const p = hud.getBoundingClientRect(), g = skinSeg.row.getBoundingClientRect();
+    const at = `${(g.left + g.width / 2 - p.left) / k}px ${(g.top + g.height / 2 - p.top) / k}px`;
+    after.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(420px at ${at})` }], { duration: 520, easing: 'ease-out' })
+      .onfinish = () => { hud.style.background = ''; before.remove(); after.remove(); revealing = false; };
+  }
 
   const skinSeg = makeRow('SKIN', 'HUD look',
     [
@@ -1054,13 +1137,12 @@ function createControlPanel() {
     ],
     (v) => {
       saveSettings({ skin: v });
-      applySkin();
+      skinReveal();
       skinSeg.setActive(v);
     },
     DEFAULTS.skin
   );
 
-  // Reset the HUD options (not the bot on/off state or match tracking)
   const resetBtn = h('button', 'reset', {
     innerText: 'RESET SETTINGS',
     tip: 'Restore size, speed, timeout, toggles and position to defaults'
@@ -1092,7 +1174,7 @@ function createControlPanel() {
     settingsOpen = !settingsOpen;
     paintSettings();
     gear.classList.toggle('on', settingsOpen);
-    if (settingsOpen && !reduceMotion) { // iris: the panel opens as a circle growing from the gear
+    if (settingsOpen && !reduceMotion) {
       const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
       const g = gear.getBoundingClientRect();
       const p = panel.getBoundingClientRect();
@@ -1103,16 +1185,17 @@ function createControlPanel() {
 
   // --- Assemble ---
   body.append(bwrap, row, panel);
-  hud.append(header, body, h('div', 'edge'), trace);
+  const inner = h('div', 'inner');
+  inner.append(header, body, h('div', 'edge'), trace);
+  hud.append(inner);
 
-  // Apply saved state, then dock to the saved bottom corner (no size math needed)
+  // Apply saved state, then dock to corner
   applyMinimized();
   applySize();
   applySkin();
   applyAnchor(settings.hudSide);
   document.body.appendChild(host);
 
-  // Remaining initial renders
   renderReadyState();
   sizeSeg.setActive(settings.size);
   timeoutSeg.setActive(settings.joinTimeoutMin);
@@ -1123,7 +1206,6 @@ function createControlPanel() {
   renderToggleState();
   fitWidth(true);
 
-  // Re-apply every saved setting to the HUD (used when another tab changes them)
   function refresh() {
     applyMinimized();
     applySize();
@@ -1141,7 +1223,6 @@ function createControlPanel() {
   }
   hudApi = { renderStatus, renderTimer, refresh, shake, blip };
 
-  // Entrance: fade and slide up on load
   if (!reduceMotion) {
     const k = SIZE_SCALE[settings.size] || 1;
     hud.animate(
@@ -1157,11 +1238,10 @@ function createControlPanel() {
     ));
   }
 
-  // Nudge the HUD up when it sits on top of fixed site UI (toolbar, + button, toasts)
   function avoidSiteUI() {
     if (isDragging || document.hidden || !hud.isConnected) return;
     const r = hud.getBoundingClientRect();
-    const base = r.bottom + lift;  // bottom edge without the current nudge
+    const base = r.bottom + lift;
     const top = r.top + lift;
     let need = 0;
     for (let i = 0; i < 4; i++) {
@@ -1174,7 +1254,7 @@ function createControlPanel() {
           while (n && n !== document.body && getComputedStyle(n).position !== 'fixed') n = n.parentElement;
           if (!n || n === document.body) continue;
           const b = n.getBoundingClientRect();
-          if (b.height > 200) continue; // full-screen layers are not "UI in the way"
+          if (b.height > 200) continue;
           need = Math.max(need, base - b.top + 8);
         }
       }
@@ -1193,7 +1273,7 @@ function createControlPanel() {
   wake(3000);
 }
 
-// --- Element Finders (the HUD lives in a Shadow DOM, so document queries never see it) ---
+// --- Element Finders ---
 function findReadyButton() {
   for (const el of document.querySelectorAll(CLICKABLE)) {
     if ((el.textContent || '').toUpperCase().includes('READY UP') && isVisible(el)) return el;
@@ -1230,8 +1310,7 @@ function runTick() {
   // The join timeout only runs while the bot is actively trying to join from the queue page
   if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
 
-  // Match pages: never press Play here. Only status, plus Ready Up when its button is showing
-  // (then fall through to the shared Ready Up handling below).
+  // Match pages: only status, plus Ready Up when showing
   if (onMatch && !readyBtn) {
     if (isBotEnabled) {
       const phase = detectMatchPhase();
@@ -1242,13 +1321,10 @@ function runTick() {
 
   const pageText = document.body ? document.body.innerText : '';
 
-  // Safety: pause when a NEW "banned from playing in queues" message appears.
-  // Counting messages means a re-enabled bot pauses again on the next new toast.
   const bans = pageText.toLowerCase().split(BAN_PHRASE).length - 1;
   if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)');
   banCount = bans;
 
-  // Safety: pause once when the "left queue" message first appears
   const leftQueue = pageText.includes('You have left the queue');
   if (leftQueue && !leftQueueSeen) {
     leftQueueSeen = true;
@@ -1276,7 +1352,7 @@ function runTick() {
     return;
   }
 
-  // Already searching: the join timeout resets
+  // Already searching
   const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
   if (queueArea.innerText.includes('Cancel Search')) {
     joinDeadline = null;
@@ -1284,7 +1360,7 @@ function runTick() {
     return;
   }
 
-  // Join timeout: still not in a queue after the chosen time of trying, so stop the bot
+  // Join timeout
   const now = Date.now();
   if (joinDeadline !== null && now >= joinDeadline) {
     pauseBot('JOIN TIMEOUT (PAUSED)');
@@ -1296,7 +1372,7 @@ function runTick() {
 
   const playBtn = findPlayButton();
   if (playBtn) {
-    if (joinDeadline === null && settings.joinTimeoutMin > 0) joinDeadline = now + settings.joinTimeoutMin * 60000; // first Play click starts the clock
+    if (joinDeadline === null && settings.joinTimeoutMin > 0) joinDeadline = now + settings.joinTimeoutMin * 60000;
     updateHUDStatus('JOINING QUEUE...', '#eab308');
     playBtn.click();
     if (hudApi) hudApi.blip();
@@ -1311,7 +1387,7 @@ function tick() {
   if (hudApi) hudApi.renderTimer(false);
 }
 
-// --- Lifecycle Mount (starts only after settings are loaded) ---
+// --- Lifecycle Mount ---
 let tickQueued = false;
 function queueTick() {
   if (tickQueued) return;
@@ -1325,7 +1401,6 @@ function queueTick() {
 function start() {
   createControlPanel();
 
-  // Live sync: follow any setting changed in another tab (our own writes already match, so they are skipped)
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
@@ -1353,12 +1428,11 @@ function start() {
     console.warn('[AutoQueue] Live sync unavailable:', err.message);
   }
 
-  // Throttled: many DOM mutations collapse into one tick
   new MutationObserver((mutations) => {
     for (const m of mutations) {
       const node = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (node && node.closest && node.closest('#aq-host')) continue;
-      createControlPanel(); // no-op if HUD already exists
+      createControlPanel();
       queueTick();
       return;
     }
