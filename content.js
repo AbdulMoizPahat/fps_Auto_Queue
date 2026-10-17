@@ -1,7 +1,4 @@
 // --- Config ---
-const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
-const READY_DELAY_MAX = 3000;
-
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
 const FADE_OPACITY = { off: 1, dim: 0.4, faint: 0.25 };
 
@@ -16,7 +13,7 @@ const DEFAULTS = {
   hudSide: 'right',   // which bottom corner the HUD is docked to: 'left' | 'right'
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.25s ease, filter 0.3s ease, bottom 0.2s ease';
+const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.25s ease, filter 0.3s ease, bottom 0.2s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1)';
 const RING_C = 50.27; // circumference of the countdown ring (r = 8)
 
 // --- State ---
@@ -27,8 +24,6 @@ let clickIntervalMs = DEFAULTS.delay;
 let isMinimized = DEFAULTS.minimized;
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
-let readyClickAt = null;  // timestamp when the delayed Ready Up click should fire
-let readyDelayMs = 0;     // length of the current Ready Up delay
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
@@ -55,7 +50,7 @@ const PAUSE_REASONS = {
 
 // Status icon: spinner while busy, tick when done, none otherwise (the ring dot already pulses)
 function statusGlyph(text) {
-  if (/JOINING|READYING|WAITING/.test(text)) return 'spin';
+  if (/JOINING|WAITING/.test(text)) return 'spin';
   if (text === 'IN QUEUE' || /MANUAL/.test(text)) return 'pulse';
   if (/READIED|FINISHED/.test(text)) return '✓';
   return '';
@@ -68,7 +63,6 @@ const PILL_LABELS = {
   'JOIN TIMEOUT (PAUSED)': 'TIMED OUT',
   'WAITING ON PLAYERS': 'WAITING',
   'READY UP (MANUAL)': 'READY UP!',
-  'READYING UP...': 'READYING...',
   'JOINING QUEUE...': 'JOINING...',
   'PICKING PLAYERS': 'PICKING',
   'MATCH FINISHED': 'FINISHED',
@@ -91,6 +85,9 @@ const ICONS = {
 };
 const svgIcon = (inner) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
 
+// Film grain: tiny tiled SVG noise (percent-encoded data URI)
+const GRAIN = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`;
+
 // HUD stylesheet (lives inside the Shadow DOM, so site CSS can't touch it and vice versa)
 const HUD_CSS = `
 *{box-sizing:border-box}
@@ -98,23 +95,41 @@ const HUD_CSS = `
 button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
   transition:transform .1s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease}
 button:active{transform:scale(.97)}
-button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
+button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
 
-.hud{--tone:#ef4444;position:fixed;z-index:9999999;width:250px;overflow:hidden;
-  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px);
+.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);position:fixed;z-index:9999999;width:250px;overflow:hidden;
+  background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px);
   border:1px solid rgba(255,255,255,.1);border-radius:12px;
-  box-shadow:inset 3px 0 0 var(--tone),inset 0 1px 0 rgba(255,255,255,.12),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
+  box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
   font:12px Inter,-apple-system,system-ui,sans-serif;color:#e2e8f0;user-select:none;
   transition:${BASE_TRANSITION}}
 
 .hud.off{filter:saturate(.5)}
+.hud.run{--hl:color-mix(in srgb,var(--tone) 55%,transparent)}
 .hud:hover,.hud:has(:focus-visible){opacity:1!important}
+
+/* accent bar: breathes while the bot runs */
+.hud::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--tone);pointer-events:none;transition:background .3s ease}
+.hud.run::before{animation:aq-breathe 2.4s ease-in-out infinite}
+@keyframes aq-breathe{50%{opacity:.4}}
+
+/* rotating 1px border while joining / in queue */
+.edge{position:absolute;inset:-1px;overflow:hidden;border-radius:12px;padding:1px;pointer-events:none;opacity:0;transition:opacity .3s ease;
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}
+.edge::before{content:'';position:absolute;inset:-200%;background:conic-gradient(transparent 0 65%,var(--tone))}
+.hud.busy .edge{opacity:1}
+.hud.busy .edge::before{animation:aq-spin 2.4s linear infinite}
+@keyframes aq-spin{to{transform:rotate(360deg)}}
+
+/* lifted while dragging */
+.hud.drag{scale:1.03;box-shadow:inset 0 1px 0 var(--hl),0 4px 10px rgba(0,0,0,.4),0 22px 48px rgba(0,0,0,.7)}
 
 /* header: ring + status + (minimized extras) + gear + minimize */
 .hdr{display:flex;align-items:center;gap:6px;padding:8px 10px 8px 12px;cursor:grab;
-  background:rgba(255,255,255,.04);border-bottom:1px solid rgba(255,255,255,.08);
-  transition:border-color .28s ease}
+  background-color:color-mix(in srgb,var(--tone) 9%,rgba(255,255,255,.04));border-bottom:1px solid rgba(255,255,255,.08);
+  transition:border-color .28s ease,background-color .3s ease}
 .min .hdr{border-bottom-color:transparent}
 .ring{display:flex;flex-shrink:0;width:20px;height:20px}
 .ring svg{width:100%;height:100%;overflow:visible}
@@ -123,19 +138,22 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
   opacity:0;transform:rotate(-90deg);transform-origin:center;transform-box:fill-box;
   transition:stroke-dashoffset .2s linear,opacity .2s ease}
 .dot{fill:var(--tone);filter:drop-shadow(0 0 3px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
+.ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
 .status{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
 .min .status{flex:0 0 auto}
 .stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:12px;font-weight:800;letter-spacing:.3px;color:var(--tone);transition:color .3s ease}
+  font-size:12px;font-weight:800;letter-spacing:.3px;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
+.hud.run .stext{text-shadow:0 0 8px color-mix(in srgb,var(--tone) 60%,transparent)}
 .hx{display:none}
 .min .hx{display:inline-block}
 .hx.num{min-width:38px;text-align:right}
 .tag{flex-shrink:0;font-size:10px;font-weight:800;padding:1px 5px;border-radius:4px;
   color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
-.ibtn{display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;
+.ibtn{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;
   border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9}
 .ibtn:hover,.ibtn.on{background:rgba(56,189,248,.25);border-color:#38bdf8;color:#38bdf8}
-.ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}
+.gear.on svg{transform:rotate(90deg)}
 .min .gear{display:none}
 
 /* body */
@@ -143,11 +161,12 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
   transition:max-height .28s ease,opacity .2s ease,padding .28s ease,visibility .28s}
 .min .body{max-height:0;opacity:0;visibility:hidden;padding-top:0;padding-bottom:0}
 .row{display:flex;align-items:stretch;gap:6px}
-.go{position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
-  background:#16a34a;border-radius:8px}
-.go.stop{background:linear-gradient(110deg,#dc2626 35%,#f87171 50%,#dc2626 65%) 0 0/250% 100%;animation:aq-shimmer 2.4s linear infinite}
+.go{--glow:rgba(34,197,94,.5);position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
+  background:#16a34a;border-radius:8px;transition:transform .1s ease,filter .15s ease,box-shadow .2s ease}
+.go.stop{--glow:rgba(239,68,68,.55);background:linear-gradient(110deg,#dc2626 35%,#f87171 50%,#dc2626 65%) 0 0/250% 100%;animation:aq-shimmer 2.4s linear infinite}
 @keyframes aq-shimmer{from{background-position:0% 0}to{background-position:100% 0}}
-.go:hover{filter:brightness(1.12)}
+.go:hover{filter:brightness(1.12);box-shadow:0 0 12px var(--glow)}
+.go:active{box-shadow:0 0 4px var(--glow)}
 .timer{display:flex;align-items:center;color:#eab308}
 .chip{position:relative;overflow:hidden;display:flex;align-items:center;padding:0 9px;
   font-size:10px;font-weight:800;letter-spacing:.4px;white-space:nowrap;border-radius:8px;
@@ -162,7 +181,7 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
 .bwrap.show{grid-template-rows:1fr;margin-bottom:0;opacity:1;visibility:visible}
 .banner{min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;
   font-size:11px;font-weight:600;line-height:1.3;color:#fca5a5}
-.resume{flex-shrink:0;padding:4px 8px;font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:4px;
+.resume{position:relative;overflow:hidden;flex-shrink:0;padding:4px 8px;font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:4px;
   color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
 
 /* settings panel */
@@ -171,6 +190,12 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
   border-top:0 solid rgba(255,255,255,.08);
   transition:max-height .25s ease,opacity .2s ease,padding .25s ease,margin .25s ease,border-width .25s ease,visibility .25s}
 .panel.open{max-height:260px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
+.panel.open>*{animation:aq-in .25s ease backwards}
+.panel.open>:nth-child(2){animation-delay:.04s}
+.panel.open>:nth-child(3){animation-delay:.08s}
+.panel.open>:nth-child(4){animation-delay:.12s}
+.panel.open>:nth-child(5){animation-delay:.16s}
+@keyframes aq-in{from{opacity:0;transform:translateY(-4px)}}
 .srow{display:flex;align-items:center;gap:8px}
 .slabel{flex-shrink:0;width:52px;font-size:10px;font-weight:800;letter-spacing:.5px;color:#cbd5e1}
 .seg{position:relative;flex:1;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;
@@ -190,8 +215,11 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
   color:#e2e8f0;font:600 11px/1.35 Inter,-apple-system,system-ui,sans-serif;
   pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s ease}
 .tip.show{opacity:1;visibility:visible}
+.tip::after{content:'';position:absolute;left:var(--ax,50%);width:8px;height:8px;background:#0b1220;border:1px solid rgba(255,255,255,.15);transform:translateX(-50%) rotate(45deg)}
+.tip:not(.below)::after{bottom:-5px;border-top:0;border-left:0}
+.tip.below::after{top:-5px;border-bottom:0;border-right:0}
 
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
 
 const css = (el, styles) => Object.assign(el.style, styles);
@@ -245,10 +273,6 @@ function isVisible(el) {
 }
 function isUsable(el) {
   return isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
-}
-
-function randomBetween(min, max) {
-  return Math.round(min + Math.random() * (max - min));
 }
 
 // One color drives the accent bar, dot and status text
@@ -347,11 +371,12 @@ function createControlPanel() {
   }
 
   // On release: glide to the nearest bottom corner, then switch back to the bottom anchor
-  function snapToCorner() {
+  function snapToCorner(flick) {
     const rect = hud.getBoundingClientRect();
-    const side = rect.left + rect.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-    const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - rect.width - DOCK_PAD.right;
-    const targetTop = window.innerHeight - rect.height - DOCK_PAD.bottom;
+    const k = SIZE_SCALE[settings.size] || 1; // settled size (the rect is still lifted)
+    const side = flick || (rect.left + rect.width / 2 < window.innerWidth / 2 ? 'left' : 'right');
+    const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - hud.offsetWidth * k - DOCK_PAD.right;
+    const targetTop = window.innerHeight - hud.offsetHeight * k - DOCK_PAD.bottom;
 
     const spring = 'cubic-bezier(.34, 1.56, .64, 1)'; // slight overshoot
     hud.style.transition = `${BASE_TRANSITION}, left 0.35s ${spring}, top 0.35s ${spring}`;
@@ -395,7 +420,10 @@ function createControlPanel() {
     const r = t.getBoundingClientRect();
     const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
     const left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), window.innerWidth - tw - 8);
-    const top = r.top - th - 8 >= 8 ? r.top - th - 8 : r.bottom + 8;
+    const above = r.top - th - 8 >= 8;
+    const top = above ? r.top - th - 8 : r.bottom + 8;
+    tipEl.classList.toggle('below', !above);
+    tipEl.style.setProperty('--ax', `${r.left + r.width / 2 - left}px`);
     css(tipEl, { left: `${left}px`, top: `${top}px` });
     tipEl.classList.add('show');
   }
@@ -506,11 +534,12 @@ function createControlPanel() {
   // --- Header: ring + status + minimized extras + gear + minimize ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  // Ring: pulsing dot in the middle, countdown arc around it
+  // Ring: pulsing dot in the middle, join-timeout countdown arc around it
   const ring = h('span', 'ring', { tip: 'Bot state' });
-  ring.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="8"/><circle class="prog" cx="10" cy="10" r="8"/><circle class="dot" cx="10" cy="10" r="3.5"/></svg>`;
+  ring.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="8"/><circle class="prog" cx="10" cy="10" r="8"/><circle class="ping" cx="10" cy="10" r="3.5"/><circle class="dot" cx="10" cy="10" r="3.5"/></svg>`;
   const ringProg = ring.querySelector('.prog');
   const pulseDot = ring.querySelector('.dot');
+  const ringPing = ring.querySelector('.ping');
 
   const statusWrap = h('div', 'status');
   const statusIcon = makeStatusIcon(12);
@@ -524,7 +553,7 @@ function createControlPanel() {
     toggleBot();
   });
 
-  // Minimized-only extras: "AR" tag and click speed / join countdown
+  // Minimized-only extras: "AUTO" tag and click speed / join countdown
   const arTag = h('span', 'hx tag', { innerText: 'AUTO', tip: 'Auto-Ready is ON: the bot clicks Ready Up for you' });
   const hdrTimer = h('span', 'hx num');
 
@@ -537,12 +566,16 @@ function createControlPanel() {
   // --- Dragging (snaps to the nearest bottom corner on release) ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
+  let vx = 0, lastMoveAt = 0, tiltTimer = null; // drag velocity, for tilt and flick-to-dock
 
   header.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
     clearTimeout(snapTimer);
     isDragging = true;
     moved = false;
+    hud.classList.add('drag');
+    vx = 0;
+    lastMoveAt = 0;
     header.style.cursor = 'grabbing';
     const rect = hud.getBoundingClientRect();
     offsetX = e.clientX - rect.left;
@@ -561,14 +594,23 @@ function createControlPanel() {
   window.addEventListener('mousemove', (e) => {
     if (!isDragging) return;
     moved = true;
+    vx = vx * 0.6 + e.movementX * 0.4;
+    lastMoveAt = e.timeStamp;
+    hud.style.rotate = `${Math.max(-5, Math.min(5, vx * 0.5))}deg`;
+    clearTimeout(tiltTimer);
+    tiltTimer = setTimeout(() => { hud.style.rotate = ''; }, 90);
     clampPosition(e.clientX - offsetX, e.clientY - offsetY);
   }, { signal });
 
   window.addEventListener('mouseup', () => {
     if (!isDragging) return;
     isDragging = false;
+    hud.classList.remove('drag');
+    hud.style.rotate = '';
+    clearTimeout(tiltTimer);
     header.style.cursor = '';
-    if (moved) snapToCorner();
+    const flicked = performance.now() - lastMoveAt < 80 && Math.abs(vx) > 6;
+    if (moved) snapToCorner(flicked ? (vx > 0 ? 'right' : 'left') : null);
     else applyAnchor(settings.hudSide); // plain click: go back to the bottom anchor
     wake(1200);
   }, { signal });
@@ -618,6 +660,7 @@ function createControlPanel() {
     if (isMinimized && settingsOpen) closeSettings();
     hud.classList.toggle('min', isMinimized);
     setIcon(min, isMinimized ? 'plus' : 'minus');
+    if (!reduceMotion) min.firstElementChild.animate([{ transform: 'rotate(-90deg)' }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
     min.dataset.tip = min.ariaLabel = isMinimized ? 'Expand' : 'Minimize';
     header.dataset.tip = isMinimized
       ? 'Double-click to expand · right-click to start/stop'
@@ -672,7 +715,7 @@ function createControlPanel() {
   });
 
   row.append(toggleBtn, bodyTimer, readyChip);
-  [toggleBtn, readyChip].forEach(addRipple);
+  [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
 
   let pulseAnim = null;
   function syncPulse() {
@@ -693,17 +736,34 @@ function createControlPanel() {
     }
   }
 
+  // Status text scrambles through random glyphs, then locks in left to right
+  let decodeTimer = null;
+  function decode(el, text) {
+    clearInterval(decodeTimer);
+    if (reduceMotion) return;
+    const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&';
+    let i = 0;
+    decodeTimer = setInterval(() => {
+      el.innerText = [...text].map((c, n) => (c === ' ' || n < i ? c : glyphs[Math.floor(Math.random() * glyphs.length)])).join('');
+      if (++i > text.length) { clearInterval(decodeTimer); el.innerText = text; }
+    }, 35);
+  }
+
   function renderStatus(flash) {
     const tone = currentTone();
+    const label = PILL_LABELS[currentStatus.text] || currentStatus.text;
     hud.style.setProperty('--tone', tone);
-    statusText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
+    hud.classList.toggle('busy', /JOINING|IN QUEUE/.test(currentStatus.text));
+    clearInterval(decodeTimer);
+    statusText.innerText = label;
     statusWrap.dataset.tip = currentStatus.text; // full text on hover
     const glyph = statusGlyph(currentStatus.text);
     statusIcon.set(glyph === 'pulse' ? '' : glyph, tone); // the ring dot already pulses
     fitWidth();
 
     if (flash) {
-      if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+      if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
+      decode(statusText, label);
       wake(3000);
     }
   }
@@ -714,6 +774,7 @@ function createControlPanel() {
     bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
     if (pauseReason) bannerText.innerText = pauseReason; // keep the text while it slides out
     hud.classList.toggle('off', !isBotEnabled && !pauseReason); // grey out when simply offline
+    hud.classList.toggle('run', isBotEnabled);
     syncPulse();
     renderStatus(false);
   };
@@ -723,34 +784,29 @@ function createControlPanel() {
     readyChip.classList.toggle('on', isAutoReadyEnabled);
     readyChip.setAttribute('aria-checked', String(isAutoReadyEnabled));
     readyChip.dataset.tip = isAutoReadyEnabled
-      ? 'Auto-Ready is ON: the bot clicks Ready Up for you after a short random delay. Click to turn off.'
+      ? 'Auto-Ready is ON: the bot clicks Ready Up for you the moment it appears. Click to turn off.'
       : 'Auto-Ready is OFF: you click Ready Up yourself when a match is found. Click to turn on.';
     fitWidth();
   }
 
   let lastTimerKey = null;
   function renderTimer(force) {
-    // Ring: Ready Up delay first, else the join timeout
-    let frac = null;
-    let color = '#eab308';
-    if (readyClickAt !== null && readyDelayMs > 0) {
-      frac = (readyClickAt - Date.now()) / readyDelayMs;
-    } else if (joinDeadline !== null && settings.joinTimeoutMin > 0) {
-      frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
-      color = '#38bdf8';
-    }
-    if (frac === null) {
+    // Ring: join-timeout countdown
+    if (joinDeadline === null) {
       ringProg.style.opacity = '0';
     } else {
+      const frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
       ringProg.style.opacity = '1';
-      ringProg.style.stroke = color;
+      ringProg.style.stroke = '#38bdf8';
       ringProg.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, Math.min(1, frac))));
     }
 
     let text = null;
+    let urgent = false;
     if (joinDeadline !== null) {
       const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
       text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      urgent = secs <= 10;
     }
     const key = `${text}|${clickIntervalMs}`;
     if (!force && key === lastTimerKey) return;
@@ -759,7 +815,9 @@ function createControlPanel() {
     bodyTimer.hidden = !text;
     if (text) setRoll(bodyTimer, text); else bodyTimer._t = null;
     setRoll(hdrTimer, text || `${clickIntervalMs}ms`);
-    hdrTimer.style.color = text ? '#eab308' : '#38bdf8';
+    const hot = urgent ? '#ef4444' : '#eab308';
+    bodyTimer.style.color = hot;
+    hdrTimer.style.color = text ? hot : '#38bdf8';
   }
 
   // --- Settings panel (opened with the gear): label-left, control-right rows ---
@@ -882,7 +940,7 @@ function createControlPanel() {
 
   // --- Assemble ---
   body.append(bwrap, row, panel);
-  hud.append(header, body);
+  hud.append(header, body, h('div', 'edge'));
 
   // Apply saved state, then dock to the saved bottom corner (no size math needed)
   applyMinimized();
@@ -979,11 +1037,6 @@ function findPlayButton() {
 }
 
 // --- Match page helpers ---
-function currentMatchId() {
-  const m = window.location.pathname.match(/\/match\/(\d+)/);
-  return m ? m[1] : null;
-}
-
 function detectMatchPhase() {
   const text = (document.body ? document.body.innerText : '').toUpperCase();
   for (const [needle, label] of MATCH_PHASES) {
@@ -997,11 +1050,8 @@ function runTick() {
   const onMatch = window.location.pathname.includes('/match/');
   const readyBtn = findReadyButton();
 
-  if (!readyBtn) {
-    // Reset ready state whenever the modal is gone (runs regardless of bot state)
-    hasClickedReadyUp = false;
-    readyClickAt = null;
-  }
+  // Reset ready state whenever the modal is gone (runs regardless of bot state)
+  if (!readyBtn) hasClickedReadyUp = false;
 
   // The join timeout only runs while the bot is actively trying to join from the queue page
   if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
@@ -1033,31 +1083,16 @@ function runTick() {
     leftQueueSeen = false;
   }
 
-  if (!isBotEnabled) {
-    readyClickAt = null; // drop any pending delayed click
-    return;
-  }
+  if (!isBotEnabled) return;
 
-  // Ready-Up modal
+  // Ready-Up modal: click it instantly, once
   if (readyBtn) {
     if (!isAutoReadyEnabled) {
       updateHUDStatus('READY UP (MANUAL)', '#eab308');
     } else if (!hasClickedReadyUp) {
       if (!isUsable(readyBtn)) return;
-
-      // Always wait a random 1.5-3s before clicking Ready Up
-      const now = Date.now();
-      if (readyClickAt === null) {
-        readyDelayMs = randomBetween(READY_DELAY_MIN, READY_DELAY_MAX);
-        readyClickAt = now + readyDelayMs;
-        updateHUDStatus('READYING UP...', '#eab308');
-        return;
-      }
-      if (now < readyClickAt) return; // still waiting
-
       readyBtn.click();
       hasClickedReadyUp = true;
-      readyClickAt = null;
       updateHUDStatus('READIED UP', '#22c55e');
       console.log('[AutoQueue] Clicked Ready Up once.');
     } else {
