@@ -11,10 +11,12 @@ const DEFAULTS = {
   size: 'S',
   minimized: false,
   hudSide: 'right',   // which bottom corner the HUD is docked to: 'left' | 'right'
+  island: true,       // idle = small pill; opens on hover or when it needs you
+  skin: 'glass',      // HUD look: 'glass' | 'carbon' | 'neon'
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.25s ease, filter 0.3s ease, bottom 0.2s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1)';
-const RING_C = 50.27; // circumference of the countdown ring (r = 8)
+const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1)';
+const TICKS = 12;     // segments in the reactor ring (join-timeout countdown)
 
 // --- State ---
 let settings = { ...DEFAULTS };
@@ -34,6 +36,12 @@ let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 let renderToggleState = null;
 let hudApi = null;
 let hudAbort = null;
+let islandAwake = false;  // island mode: true while the HUD is open (hover, settings, needs attention)
+
+// True when the HUD should show as the small pill
+function collapsed() {
+  return settings.island ? !islandAwake : isMinimized;
+}
 
 const CLICKABLE = 'button, div[role="button"], a';
 const BAN_PHRASE = 'banned from playing in queues';
@@ -93,14 +101,14 @@ const HUD_CSS = `
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
-  transition:transform .1s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease}
-button:active{transform:scale(.97)}
+  transition:transform .35s cubic-bezier(.34,1.8,.5,1),background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
+button:active{transform:scale(.94);transition-duration:.08s}
 button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
 
-.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);position:fixed;z-index:9999999;width:250px;overflow:hidden;
+.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:12px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
   background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px);
-  border:1px solid rgba(255,255,255,.1);border-radius:12px;
+  border:1px solid rgba(255,255,255,.1);border-radius:var(--r);
   box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
   font:12px Inter,-apple-system,system-ui,sans-serif;color:#e2e8f0;user-select:none;
   transition:${BASE_TRANSITION}}
@@ -114,8 +122,16 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.run::before{animation:aq-breathe 2.4s ease-in-out infinite}
 @keyframes aq-breathe{50%{opacity:.4}}
 
+/* glint sweep (animated from JS) */
+.hud::after{content:'';position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(105deg,transparent 40%,rgba(255,255,255,.14) 50%,transparent 60%);transform:translateX(-120%)}
+
+/* heartbeat trace along the bottom edge */
+.trace{position:absolute;right:0;bottom:0;width:248px;height:10px;pointer-events:none;opacity:.9;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 45%);mask-image:linear-gradient(90deg,transparent,#000 45%)}
+
 /* rotating 1px border while joining / in queue */
-.edge{position:absolute;inset:-1px;overflow:hidden;border-radius:12px;padding:1px;pointer-events:none;opacity:0;transition:opacity .3s ease;
+.edge{position:absolute;inset:-1px;overflow:hidden;border-radius:var(--r);padding:1px;pointer-events:none;opacity:0;transition:opacity .3s ease;
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
   mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}
 .edge::before{content:'';position:absolute;inset:-200%;background:conic-gradient(transparent 0 65%,var(--tone))}
@@ -127,22 +143,20 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.drag{scale:1.03;box-shadow:inset 0 1px 0 var(--hl),0 4px 10px rgba(0,0,0,.4),0 22px 48px rgba(0,0,0,.7)}
 
 /* header: ring + status + (minimized extras) + gear + minimize */
-.hdr{display:flex;align-items:center;gap:6px;padding:8px 10px 8px 12px;cursor:grab;
+.hdr{display:flex;align-items:center;gap:6px;padding:6px 10px 6px 12px;cursor:grab;
   background-color:color-mix(in srgb,var(--tone) 9%,rgba(255,255,255,.04));border-bottom:1px solid rgba(255,255,255,.08);
   transition:border-color .28s ease,background-color .3s ease}
 .min .hdr{border-bottom-color:transparent}
-.ring{display:flex;flex-shrink:0;width:20px;height:20px}
+.ring{display:flex;flex-shrink:0;width:28px;height:28px}
 .ring svg{width:100%;height:100%;overflow:visible}
-.track{fill:none;stroke:rgba(255,255,255,.12);stroke-width:2}
-.prog{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:${RING_C};stroke-dashoffset:${RING_C};
-  opacity:0;transform:rotate(-90deg);transform-origin:center;transform-box:fill-box;
-  transition:stroke-dashoffset .2s linear,opacity .2s ease}
-.dot{fill:var(--tone);filter:drop-shadow(0 0 3px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
+.tick{stroke:rgba(255,255,255,.14);stroke-width:2;stroke-linecap:round;transition:stroke .25s ease}
+.halo{fill:none;stroke:var(--tone);stroke-width:1;opacity:.3;transition:stroke .3s ease}
+.dot{fill:var(--tone);filter:drop-shadow(0 0 4px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
 .ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
 .status{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
 .min .status{flex:0 0 auto}
 .stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:12px;font-weight:800;letter-spacing:.3px;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
+  font:800 11px ui-monospace,SFMono-Regular,Menlo,monospace;text-transform:uppercase;letter-spacing:.12em;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
 .hud.run .stext{text-shadow:0 0 8px color-mix(in srgb,var(--tone) 60%,transparent)}
 .hx{display:none}
 .min .hx{display:inline-block}
@@ -150,27 +164,32 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .tag{flex-shrink:0;font-size:10px;font-weight:800;padding:1px 5px;border-radius:4px;
   color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
 .ibtn{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;
-  border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9}
+  border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.3)}
+.ibtn:active,.chip:active,.resume:active,.reset:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.45)}
 .ibtn:hover,.ibtn.on{background:rgba(56,189,248,.25);border-color:#38bdf8;color:#38bdf8}
 .ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}
 .gear.on svg{transform:rotate(90deg)}
 .min .gear{display:none}
+.island .mbtn{display:none}
 
 /* body */
 .body{width:248px;display:flex;flex-direction:column;gap:10px;padding:10px 12px;overflow:hidden;max-height:700px;
   transition:max-height .28s ease,opacity .2s ease,padding .28s ease,visibility .28s}
 .min .body{max-height:0;opacity:0;visibility:hidden;padding-top:0;padding-bottom:0}
 .row{display:flex;align-items:stretch;gap:6px}
-.go{--glow:rgba(34,197,94,.5);position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
-  background:#16a34a;border-radius:8px;transition:transform .1s ease,filter .15s ease,box-shadow .2s ease}
+.go{--glow:rgba(34,197,94,.5);--bevel:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -2px 0 rgba(0,0,0,.25);position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
+  background:#16a34a;border-radius:8px;box-shadow:var(--bevel);
+  transition:transform .35s cubic-bezier(.34,1.8,.5,1),filter .15s ease,box-shadow .2s ease,translate .15s ease}
 .go.stop{--glow:rgba(239,68,68,.55);background:linear-gradient(110deg,#dc2626 35%,#f87171 50%,#dc2626 65%) 0 0/250% 100%;animation:aq-shimmer 2.4s linear infinite}
 @keyframes aq-shimmer{from{background-position:0% 0}to{background-position:100% 0}}
-.go:hover{filter:brightness(1.12);box-shadow:0 0 12px var(--glow)}
-.go:active{box-shadow:0 0 4px var(--glow)}
+.go:hover{filter:brightness(1.12);box-shadow:var(--bevel),0 0 12px var(--glow)}
+.go:active{box-shadow:inset 0 2px 6px rgba(0,0,0,.5),0 0 4px var(--glow)}
 .timer{display:flex;align-items:center;color:#eab308}
 .chip{position:relative;overflow:hidden;display:flex;align-items:center;padding:0 9px;
   font-size:10px;font-weight:800;letter-spacing:.4px;white-space:nowrap;border-radius:8px;
-  color:#cbd5e1;background:rgba(148,163,184,.15);border:1px solid rgba(148,163,184,.3)}
+  color:#cbd5e1;background:rgba(148,163,184,.15);border:1px solid rgba(148,163,184,.3);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.1),inset 0 -1px 0 rgba(0,0,0,.25)}
 .chip.on{color:#4ade80;background:rgba(34,197,94,.2);border-color:rgba(34,197,94,.4)}
 .chip:hover{filter:brightness(1.2)}
 .glabel{position:relative}
@@ -182,6 +201,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .banner{min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;
   font-size:11px;font-weight:600;line-height:1.3;color:#fca5a5}
 .resume{position:relative;overflow:hidden;flex-shrink:0;padding:4px 8px;font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:4px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25);
   color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
 
 /* settings panel */
@@ -189,12 +209,14 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   max-height:0;opacity:0;visibility:hidden;padding-top:0;margin-top:-10px;
   border-top:0 solid rgba(255,255,255,.08);
   transition:max-height .25s ease,opacity .2s ease,padding .25s ease,margin .25s ease,border-width .25s ease,visibility .25s}
-.panel.open{max-height:260px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
+.panel.open{max-height:320px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
 .panel.open>*{animation:aq-in .25s ease backwards}
 .panel.open>:nth-child(2){animation-delay:.04s}
 .panel.open>:nth-child(3){animation-delay:.08s}
 .panel.open>:nth-child(4){animation-delay:.12s}
 .panel.open>:nth-child(5){animation-delay:.16s}
+.panel.open>:nth-child(6){animation-delay:.2s}
+.panel.open>:nth-child(7){animation-delay:.24s}
 @keyframes aq-in{from{opacity:0;transform:translateY(-4px)}}
 .srow{display:flex;align-items:center;gap:8px}
 .slabel{flex-shrink:0;width:52px;font-size:10px;font-weight:800;letter-spacing:.5px;color:#cbd5e1}
@@ -207,17 +229,29 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   background:rgba(56,189,248,.22);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(56,189,248,.5);
   transition:transform .2s ease,width .2s ease}
 .reset{width:100%;padding:6px 0;font-size:11px;font-weight:800;letter-spacing:.5px;color:#cbd5e1;
-  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);border-radius:6px}
+  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);border-radius:6px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.3)}
 .reset:hover{border-color:#ef4444;color:#ef4444}
 
 .tip{position:fixed;left:0;top:0;z-index:10000000;max-width:220px;padding:5px 8px;border-radius:6px;
   background:#0b1220;border:1px solid rgba(255,255,255,.15);box-shadow:0 4px 14px rgba(0,0,0,.6);
   color:#e2e8f0;font:600 11px/1.35 Inter,-apple-system,system-ui,sans-serif;
-  pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s ease}
-.tip.show{opacity:1;visibility:visible}
+  pointer-events:none;opacity:0;visibility:hidden;transform:scale(.88);transform-origin:var(--ax,50%) 100%;
+  transition:opacity .12s ease,transform .18s cubic-bezier(.34,1.56,.64,1)}
+.tip.below{transform-origin:var(--ax,50%) 0}
+.tip.show{opacity:1;visibility:visible;transform:none}
 .tip::after{content:'';position:absolute;left:var(--ax,50%);width:8px;height:8px;background:#0b1220;border:1px solid rgba(255,255,255,.15);transform:translateX(-50%) rotate(45deg)}
 .tip:not(.below)::after{bottom:-5px;border-top:0;border-left:0}
 .tip.below::after{top:-5px;border-bottom:0;border-right:0}
+
+/* skins: glass is the default look above */
+.hud[data-skin=carbon]{--r:6px;background:repeating-linear-gradient(45deg,rgba(255,255,255,.035) 0 2px,transparent 2px 6px),#0b0d10;
+  backdrop-filter:none;border-color:rgba(255,255,255,.14)}
+.hud[data-skin=carbon] .go,.hud[data-skin=carbon] .chip,.hud[data-skin=carbon] .ibtn,.hud[data-skin=carbon] .seg{border-radius:4px}
+.hud[data-skin=neon]{background:rgba(8,10,14,.5);backdrop-filter:blur(10px);
+  border-color:color-mix(in srgb,var(--tone) 70%,transparent);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 16px color-mix(in srgb,var(--tone) 40%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
+.hud[data-skin=neon].drag{box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 28px color-mix(in srgb,var(--tone) 55%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
@@ -252,6 +286,8 @@ function loadSettings(callback) {
       if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = 5;
       if (FADE_OPACITY[settings.fadeLevel] === undefined) settings.fadeLevel = 'dim';
       if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
+      settings.island = settings.island !== false;
+      if (!['glass', 'carbon', 'neon'].includes(settings.skin)) settings.skin = 'glass';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
       isMinimized = settings.minimized;
@@ -298,6 +334,7 @@ function pauseBot(reasonText) {
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
+  if (hudApi) hudApi.shake();
   if (isMinimized) { // expand so the reason banner and Resume button are visible
     isMinimized = false;
     saveSettings({ minimized: false });
@@ -347,6 +384,10 @@ function createControlPanel() {
       right: side === 'right' ? `${DOCK_PAD.right}px` : 'auto',
       transformOrigin: `bottom ${side}`
     });
+  }
+
+  function applySkin() {
+    hud.dataset.skin = settings.skin;
   }
 
   function applySize() {
@@ -401,8 +442,10 @@ function createControlPanel() {
     fadeTimer = setTimeout(() => { hud.style.opacity = String(FADE_OPACITY[settings.fadeLevel]); }, ms);
   }
 
-  hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
-  hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
+  hud.addEventListener('mouseenter', () => { hovering = true; wake(); glint(); islandSync(); });
+  hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); islandSync(); });
+  hud.addEventListener('focusin', () => islandSync());
+  hud.addEventListener('focusout', () => setTimeout(islandSync));
 
   // --- Styled instant tooltips (any element with data-tip) ---
   let tipTimer = null;
@@ -503,15 +546,14 @@ function createControlPanel() {
     if (el._t === text) return;
     const prev = el._t;
     el._t = text;
-    if (!prev || prev.length !== text.length || reduceMotion) {
-      el.replaceChildren(...[...text].map((c) => h('span', 'dg', { textContent: c })));
-      return;
-    }
+    const rebuild = !prev || prev.length !== text.length;
+    if (rebuild) el.replaceChildren(...[...text].map((c) => h('span', 'dg', { textContent: c })));
+    if (!prev || reduceMotion) return;
     [...text].forEach((c, i) => {
-      if (c === prev[i]) return;
+      if (!rebuild && c === prev[i]) return;
       const d = el.children[i];
-      d.textContent = c;
-      d.animate([{ transform: 'translateY(70%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease-out' });
+      if (!rebuild) d.textContent = c;
+      d.animate([{ transform: 'translateY(70%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 200, delay: rebuild ? i * 25 : 0, easing: 'ease-out', fill: 'backwards' });
     });
   }
 
@@ -525,7 +567,7 @@ function createControlPanel() {
   function fitWidth(instant) {
     if (!hud.isConnected) return;
     if (instant) hud.style.transition = 'none';
-    hud.style.width = isMinimized ? `${pillWidth()}px` : '';
+    hud.style.width = collapsed() ? `${pillWidth()}px` : '';
     if (instant) { void hud.offsetWidth; hud.style.transition = ''; }
   }
 
@@ -534,10 +576,11 @@ function createControlPanel() {
   // --- Header: ring + status + minimized extras + gear + minimize ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  // Ring: pulsing dot in the middle, join-timeout countdown arc around it
+  // Reactor ring: pulsing core, 12 ticks that go dark clockwise as the join timeout runs out
   const ring = h('span', 'ring', { tip: 'Bot state' });
-  ring.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="8"/><circle class="prog" cx="10" cy="10" r="8"/><circle class="ping" cx="10" cy="10" r="3.5"/><circle class="dot" cx="10" cy="10" r="3.5"/></svg>`;
-  const ringProg = ring.querySelector('.prog');
+  const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
+  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="halo" cx="14" cy="14" r="6.5"/><circle class="ping" cx="14" cy="14" r="4"/><circle class="dot" cx="14" cy="14" r="4"/></svg>`;
+  const ticks = [...ring.querySelectorAll('.tick')];
   const pulseDot = ring.querySelector('.dot');
   const ringPing = ring.querySelector('.ping');
 
@@ -548,7 +591,7 @@ function createControlPanel() {
 
   // Right-click the minimized header to start/stop the bot
   statusWrap.addEventListener('contextmenu', (e) => {
-    if (!isMinimized) return;
+    if (!collapsed()) return;
     e.preventDefault();
     toggleBot();
   });
@@ -559,7 +602,7 @@ function createControlPanel() {
 
   const gear = h('button', 'ibtn gear', { tip: 'Settings', ariaLabel: 'Settings' });
   setIcon(gear, 'gear');
-  const min = h('button', 'ibtn');
+  const min = h('button', 'ibtn mbtn');
 
   header.append(ring, statusWrap, arTag, hdrTimer, gear, min);
 
@@ -576,6 +619,7 @@ function createControlPanel() {
     hud.classList.add('drag');
     vx = 0;
     lastMoveAt = 0;
+    islandSync();
     header.style.cursor = 'grabbing';
     const rect = hud.getBoundingClientRect();
     offsetX = e.clientX - rect.left;
@@ -606,6 +650,7 @@ function createControlPanel() {
     if (!isDragging) return;
     isDragging = false;
     hud.classList.remove('drag');
+    islandSync();
     hud.style.rotate = '';
     clearTimeout(tiltTimer);
     header.style.cursor = '';
@@ -617,7 +662,7 @@ function createControlPanel() {
 
   header.addEventListener('dblclick', (e) => {
     if (e.target.closest('button')) return;
-    if (isMinimized) { // double-click the pill to expand
+    if (isMinimized && !settings.island) { // double-click the pill to expand
       isMinimized = false;
       saveSettings({ minimized: false });
       applyMinimized();
@@ -640,7 +685,7 @@ function createControlPanel() {
   let settingsOpen = false;
 
   const panel = h('div', 'panel');
-  function paintSettings() { panel.classList.toggle('open', settingsOpen); }
+  function paintSettings() { panel.classList.toggle('open', settingsOpen); islandSync(); }
 
   function closeSettings() {
     settingsOpen = false;
@@ -657,15 +702,32 @@ function createControlPanel() {
   }, { signal });
 
   function applyMinimized(instant) {
-    if (isMinimized && settingsOpen) closeSettings();
-    hud.classList.toggle('min', isMinimized);
+    const c = collapsed();
+    if (c && settingsOpen) closeSettings();
+    hud.classList.toggle('min', c);
+    hud.classList.toggle('island', settings.island);
     setIcon(min, isMinimized ? 'plus' : 'minus');
-    if (!reduceMotion) min.firstElementChild.animate([{ transform: 'rotate(-90deg)' }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+    if (!reduceMotion && !settings.island) min.firstElementChild.animate([{ transform: 'rotate(-90deg)' }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
     min.dataset.tip = min.ariaLabel = isMinimized ? 'Expand' : 'Minimize';
-    header.dataset.tip = isMinimized
-      ? 'Double-click to expand · right-click to start/stop'
-      : 'Drag to move · double-click to reset position';
+    header.dataset.tip = !c
+      ? 'Drag to move · double-click to reset position'
+      : settings.island
+        ? 'Hover to open · right-click to start/stop'
+        : 'Double-click to expand · right-click to start/stop';
     fitWidth(instant);
+  }
+
+  // --- Island: idle pill that opens on hover, or when it needs you (manual Ready Up, auto-pause) ---
+  let islandTimer = null;
+  function needsAttention() {
+    return (!isBotEnabled && !!pauseReason) || currentStatus.text === 'READY UP (MANUAL)';
+  }
+  function islandSync() {
+    clearTimeout(islandTimer);
+    if (!settings.island) return;
+    const hold = hovering || isDragging || settingsOpen || needsAttention() || hud.matches(':has(:focus-visible)');
+    if (hold === islandAwake) return;
+    islandTimer = setTimeout(() => { islandAwake = hold; applyMinimized(); }, hold ? 90 : 1500);
   }
 
   // The HUD is anchored to the bottom, so it collapses down and expands upward on its own
@@ -715,6 +777,16 @@ function createControlPanel() {
   });
 
   row.append(toggleBtn, bodyTimer, readyChip);
+
+  // Magnetic START/STOP: leans up to 4px toward the cursor
+  toggleBtn.addEventListener('pointermove', (e) => {
+    if (reduceMotion) return;
+    const r = toggleBtn.getBoundingClientRect();
+    const dx = ((e.clientX - r.left) / r.width - 0.5) * 8;
+    const dy = ((e.clientY - r.top) / r.height - 0.5) * 8;
+    toggleBtn.style.translate = `${dx.toFixed(1)}px ${dy.toFixed(1)}px`;
+  });
+  toggleBtn.addEventListener('pointerleave', () => { toggleBtn.style.translate = ''; });
   [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
 
   let pulseAnim = null;
@@ -736,17 +808,70 @@ function createControlPanel() {
     }
   }
 
-  // Status text scrambles through random glyphs, then locks in left to right
-  let decodeTimer = null;
-  function decode(el, text) {
-    clearInterval(decodeTimer);
+  // Heartbeat trace: beats while the bot runs, bigger spike on each click, flat when paused
+  const trace = h('canvas', 'trace');
+  trace.width = 248;
+  trace.height = 10;
+  const tctx = trace.getContext('2d');
+  const BEAT = [0, 0.15, 0, -0.15, 0.8, -0.35, 0, 0.2, 0.1, 0];
+  const samples = new Array(124).fill(0); // 2px per sample
+  let queue = [];
+  let nextBeat = 0;
+  let lastStep = 0;
+  let traceRaf = 0;
+
+  function drawTrace() {
+    tctx.clearRect(0, 0, trace.width, trace.height);
+    tctx.beginPath();
+    samples.forEach((v, i) => {
+      const y = 7 - v * 4.5;
+      if (i) tctx.lineTo(i * 2, y); else tctx.moveTo(0, y);
+    });
+    tctx.strokeStyle = currentTone();
+    tctx.lineWidth = 1.2;
+    tctx.lineJoin = 'round';
+    tctx.stroke();
+  }
+
+  function traceStep(t) {
+    traceRaf = requestAnimationFrame(traceStep);
+    if (t - lastStep < 45) return;
+    lastStep = t;
+    if (!queue.length && t >= nextBeat) { queue = [...BEAT]; nextBeat = t + 1400; }
+    samples.shift();
+    samples.push(queue.length ? queue.shift() : 0);
+    drawTrace();
+  }
+
+  function syncTrace() {
+    cancelAnimationFrame(traceRaf);
+    traceRaf = 0;
+    if (isBotEnabled && !reduceMotion) {
+      traceRaf = requestAnimationFrame(traceStep);
+    } else {
+      samples.fill(0);
+      queue = [];
+      drawTrace();
+    }
+  }
+
+  function blip() {
+    if (traceRaf) queue = BEAT.map((v) => v * 1.3);
+  }
+
+  // One glint sweep across the glass (throttled)
+  let lastGlint = 0;
+  function glint() {
+    const now = performance.now();
+    if (reduceMotion || now - lastGlint < 1500) return;
+    lastGlint = now;
+    hud.animate([{ transform: 'translateX(-120%)' }, { transform: 'translateX(120%)' }], { duration: 750, easing: 'ease-in-out', pseudoElement: '::after' });
+  }
+
+  // Quick horizontal shake (auto-pause)
+  function shake() {
     if (reduceMotion) return;
-    const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&';
-    let i = 0;
-    decodeTimer = setInterval(() => {
-      el.innerText = [...text].map((c, n) => (c === ' ' || n < i ? c : glyphs[Math.floor(Math.random() * glyphs.length)])).join('');
-      if (++i > text.length) { clearInterval(decodeTimer); el.innerText = text; }
-    }, 35);
+    hud.animate([{ translate: '0px' }, { translate: '-6px' }, { translate: '5px' }, { translate: '-3px' }, { translate: '2px' }, { translate: '0px' }], { duration: 380, easing: 'ease-out' });
   }
 
   function renderStatus(flash) {
@@ -754,7 +879,6 @@ function createControlPanel() {
     const label = PILL_LABELS[currentStatus.text] || currentStatus.text;
     hud.style.setProperty('--tone', tone);
     hud.classList.toggle('busy', /JOINING|IN QUEUE/.test(currentStatus.text));
-    clearInterval(decodeTimer);
     statusText.innerText = label;
     statusWrap.dataset.tip = currentStatus.text; // full text on hover
     const glyph = statusGlyph(currentStatus.text);
@@ -763,19 +887,23 @@ function createControlPanel() {
 
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
-      decode(statusText, label);
+      if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+      glint();
       wake(3000);
     }
+    if (!traceRaf) drawTrace();
+    islandSync();
   }
 
   renderToggleState = function () {
-    toggleLabel.innerText = isBotEnabled ? 'STOP' : 'START';
+    setRoll(toggleLabel, isBotEnabled ? 'STOP' : 'START');
     toggleBtn.classList.toggle('stop', isBotEnabled);
     bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
     if (pauseReason) bannerText.innerText = pauseReason; // keep the text while it slides out
     hud.classList.toggle('off', !isBotEnabled && !pauseReason); // grey out when simply offline
     hud.classList.toggle('run', isBotEnabled);
     syncPulse();
+    syncTrace();
     renderStatus(false);
   };
 
@@ -790,23 +918,24 @@ function createControlPanel() {
   }
 
   let lastTimerKey = null;
+  let lastRingKey = '';
   function renderTimer(force) {
-    // Ring: join-timeout countdown
-    if (joinDeadline === null) {
-      ringProg.style.opacity = '0';
-    } else {
-      const frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
-      ringProg.style.opacity = '1';
-      ringProg.style.stroke = '#38bdf8';
-      ringProg.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, Math.min(1, frac))));
-    }
-
+    // Ring: ticks go dark clockwise as the join timeout runs out (red in the last 10s)
     let text = null;
     let urgent = false;
+    let lit = 0;
     if (joinDeadline !== null) {
-      const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
+      const ms = joinDeadline - Date.now();
+      const secs = Math.max(0, Math.ceil(ms / 1000));
       text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
       urgent = secs <= 10;
+      lit = Math.ceil(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * TICKS);
+    }
+    const ringColor = urgent ? '#ef4444' : '#38bdf8';
+    const ringKey = `${lit}|${ringColor}`;
+    if (ringKey !== lastRingKey) {
+      lastRingKey = ringKey;
+      ticks.forEach((t, i) => { t.style.stroke = i >= TICKS - lit ? ringColor : ''; });
     }
     const key = `${text}|${clickIntervalMs}`;
     if (!force && key === lastTimerKey) return;
@@ -905,6 +1034,32 @@ function createControlPanel() {
     DEFAULTS.fadeLevel
   );
 
+  const islandSeg = makeRow('ISLAND', 'Idle pill that opens on hover or when it needs you',
+    [{ label: 'On', value: true }, { label: 'Off', value: false }],
+    (v) => {
+      saveSettings({ island: v });
+      islandAwake = true; // we are interacting right now; it collapses after you leave
+      applyMinimized();
+      islandSeg.setActive(v);
+      islandSync();
+    },
+    DEFAULTS.island
+  );
+
+  const skinSeg = makeRow('SKIN', 'HUD look',
+    [
+      { label: 'Glass', value: 'glass', tip: 'Frosted glass' },
+      { label: 'Carbon', value: 'carbon', tip: 'Solid carbon weave, sharp corners' },
+      { label: 'Neon', value: 'neon', tip: 'Clear body, glowing outline' }
+    ],
+    (v) => {
+      saveSettings({ skin: v });
+      applySkin();
+      skinSeg.setActive(v);
+    },
+    DEFAULTS.skin
+  );
+
   // Reset the HUD options (not the bot on/off state or match tracking)
   const resetBtn = h('button', 'reset', {
     innerText: 'RESET SETTINGS',
@@ -913,16 +1068,17 @@ function createControlPanel() {
   resetBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const patch = {};
-    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'fadeLevel']
+    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'fadeLevel', 'island', 'skin']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
     clickIntervalMs = settings.delay;
     isMinimized = settings.minimized;
+    islandAwake = true;
     refresh();
   });
 
-  panel.append(sizeSeg.row, speedSeg.row, timeoutSeg.row, fadeSeg.row, resetBtn);
+  panel.append(sizeSeg.row, speedSeg.row, timeoutSeg.row, fadeSeg.row, islandSeg.row, skinSeg.row, resetBtn);
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
@@ -936,15 +1092,23 @@ function createControlPanel() {
     settingsOpen = !settingsOpen;
     paintSettings();
     gear.classList.toggle('on', settingsOpen);
+    if (settingsOpen && !reduceMotion) { // iris: the panel opens as a circle growing from the gear
+      const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
+      const g = gear.getBoundingClientRect();
+      const p = panel.getBoundingClientRect();
+      const at = `${(g.left + g.width / 2 - p.left) / k}px ${(g.top + g.height / 2 - p.top) / k}px`;
+      panel.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(420px at ${at})` }], { duration: 450, easing: 'ease-out' });
+    }
   });
 
   // --- Assemble ---
   body.append(bwrap, row, panel);
-  hud.append(header, body, h('div', 'edge'));
+  hud.append(header, body, h('div', 'edge'), trace);
 
   // Apply saved state, then dock to the saved bottom corner (no size math needed)
   applyMinimized();
   applySize();
+  applySkin();
   applyAnchor(settings.hudSide);
   document.body.appendChild(host);
 
@@ -953,6 +1117,8 @@ function createControlPanel() {
   sizeSeg.setActive(settings.size);
   timeoutSeg.setActive(settings.joinTimeoutMin);
   fadeSeg.setActive(settings.fadeLevel);
+  islandSeg.setActive(settings.island);
+  skinSeg.setActive(settings.skin);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
   fitWidth(true);
@@ -961,15 +1127,19 @@ function createControlPanel() {
   function refresh() {
     applyMinimized();
     applySize();
+    applySkin();
     if (!isDragging) applyAnchor(settings.hudSide);
     renderReadyState();
     sizeSeg.setActive(settings.size);
     timeoutSeg.setActive(settings.joinTimeoutMin);
     updateActiveSpeed(clickIntervalMs, false);
     fadeSeg.setActive(settings.fadeLevel);
+    islandSeg.setActive(settings.island);
+    skinSeg.setActive(settings.skin);
+    islandSync();
     wake(3000);
   }
-  hudApi = { renderStatus, renderTimer, refresh };
+  hudApi = { renderStatus, renderTimer, refresh, shake, blip };
 
   // Entrance: fade and slide up on load
   if (!reduceMotion) {
@@ -981,6 +1151,10 @@ function createControlPanel() {
       ],
       { duration: 350, easing: 'ease-out' }
     );
+    [...header.children, row].forEach((el, i) => el.animate(
+      [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 300, delay: 150 + i * 45, easing: 'ease-out', fill: 'backwards' }
+    ));
   }
 
   // Nudge the HUD up when it sits on top of fixed site UI (toolbar, + button, toasts)
@@ -1092,6 +1266,7 @@ function runTick() {
     } else if (!hasClickedReadyUp) {
       if (!isUsable(readyBtn)) return;
       readyBtn.click();
+      if (hudApi) hudApi.blip();
       hasClickedReadyUp = true;
       updateHUDStatus('READIED UP', '#22c55e');
       console.log('[AutoQueue] Clicked Ready Up once.');
@@ -1124,6 +1299,7 @@ function runTick() {
     if (joinDeadline === null && settings.joinTimeoutMin > 0) joinDeadline = now + settings.joinTimeoutMin * 60000; // first Play click starts the clock
     updateHUDStatus('JOINING QUEUE...', '#eab308');
     playBtn.click();
+    if (hudApi) hudApi.blip();
     lastClickTime = now;
   } else {
     updateHUDStatus('STANDBY', '#94a3b8');
