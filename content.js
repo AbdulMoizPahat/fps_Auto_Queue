@@ -3,7 +3,7 @@ const READY_DELAY_MIN = 1500;     // ms, random ready-up delay range
 const READY_DELAY_MAX = 3000;
 
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
-const FADE_OPACITY = { off: 1, dim: 0.4, faint: 0.15 };
+const FADE_OPACITY = { off: 1, dim: 0.4, faint: 0.25 };
 
 const DEFAULTS = {
   enabled: false,     // bot on/off, persisted across refreshes
@@ -13,10 +13,11 @@ const DEFAULTS = {
   delay: 350,
   size: 'S',
   minimized: false,
-  hudSide: 'left',    // which bottom corner the HUD is docked to: 'left' | 'right'
+  hudSide: 'right',   // which bottom corner the HUD is docked to: 'left' | 'right'
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease';
+const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.25s ease, filter 0.3s ease, bottom 0.2s ease';
+const RING_C = 50.27; // circumference of the countdown ring (r = 8)
 
 // --- State ---
 let settings = { ...DEFAULTS };
@@ -52,15 +53,15 @@ const PAUSE_REASONS = {
   'JOIN TIMEOUT (PAUSED)': 'Could not get into a queue in time.'
 };
 
-// Status icon: spinner while busy, pulsing dot when waiting/needs you, tick when done, none otherwise
+// Status icon: spinner while busy, tick when done, none otherwise (the ring dot already pulses)
 function statusGlyph(text) {
   if (/JOINING|READYING|WAITING/.test(text)) return 'spin';
   if (text === 'IN QUEUE' || /MANUAL/.test(text)) return 'pulse';
   if (/READIED|FINISHED/.test(text)) return '✓';
-  return ''; // PAUSED, STANDBY, BANNED, etc: no icon (the header dot already shows state)
+  return '';
 }
 
-// Short labels so the minimized pill never truncates
+// Short labels so the header never truncates
 const PILL_LABELS = {
   'LEFT QUEUE (PAUSED)': 'LEFT QUEUE',
   'BANNED (PAUSED)': 'BANNED',
@@ -82,7 +83,127 @@ const MATCH_PHASES = [
   ['LOCATION PICKER', 'SERVER VOTE']
 ];
 
+// Inline SVG icons (stroke = currentColor)
+const ICONS = {
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  minus: '<path d="M5 12h14"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>'
+};
+const svgIcon = (inner) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
+
+// HUD stylesheet (lives inside the Shadow DOM, so site CSS can't touch it and vice versa)
+const HUD_CSS = `
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
+  transition:transform .1s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease}
+button:active{transform:scale(.97)}
+button:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
+.num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
+
+.hud{--tone:#ef4444;position:fixed;z-index:9999999;width:250px;overflow:hidden;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px);
+  border:1px solid rgba(255,255,255,.1);border-radius:12px;
+  box-shadow:inset 3px 0 0 var(--tone),inset 0 1px 0 rgba(255,255,255,.12),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
+  font:12px Inter,-apple-system,system-ui,sans-serif;color:#e2e8f0;user-select:none;
+  transition:${BASE_TRANSITION}}
+
+.hud.off{filter:saturate(.5)}
+.hud:hover,.hud:has(:focus-visible){opacity:1!important}
+
+/* header: ring + status + (minimized extras) + gear + minimize */
+.hdr{display:flex;align-items:center;gap:6px;padding:8px 10px 8px 12px;cursor:grab;
+  background:rgba(255,255,255,.04);border-bottom:1px solid rgba(255,255,255,.08);
+  transition:border-color .28s ease}
+.min .hdr{border-bottom-color:transparent}
+.ring{display:flex;flex-shrink:0;width:20px;height:20px}
+.ring svg{width:100%;height:100%;overflow:visible}
+.track{fill:none;stroke:rgba(255,255,255,.12);stroke-width:2}
+.prog{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:${RING_C};stroke-dashoffset:${RING_C};
+  opacity:0;transform:rotate(-90deg);transform-origin:center;transform-box:fill-box;
+  transition:stroke-dashoffset .2s linear,opacity .2s ease}
+.dot{fill:var(--tone);filter:drop-shadow(0 0 3px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
+.status{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.min .status{flex:0 0 auto}
+.stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;font-weight:800;letter-spacing:.3px;color:var(--tone);transition:color .3s ease}
+.hx{display:none}
+.min .hx{display:inline-block}
+.hx.num{min-width:38px;text-align:right}
+.tag{flex-shrink:0;font-size:10px;font-weight:800;padding:1px 5px;border-radius:4px;
+  color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
+.ibtn{display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;
+  border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9}
+.ibtn:hover,.ibtn.on{background:rgba(56,189,248,.25);border-color:#38bdf8;color:#38bdf8}
+.ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.min .gear{display:none}
+
+/* body */
+.body{width:248px;display:flex;flex-direction:column;gap:10px;padding:10px 12px;overflow:hidden;max-height:700px;
+  transition:max-height .28s ease,opacity .2s ease,padding .28s ease,visibility .28s}
+.min .body{max-height:0;opacity:0;visibility:hidden;padding-top:0;padding-bottom:0}
+.row{display:flex;align-items:stretch;gap:6px}
+.go{position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
+  background:#16a34a;border-radius:8px}
+.go.stop{background:linear-gradient(110deg,#dc2626 35%,#f87171 50%,#dc2626 65%) 0 0/250% 100%;animation:aq-shimmer 2.4s linear infinite}
+@keyframes aq-shimmer{from{background-position:0% 0}to{background-position:100% 0}}
+.go:hover{filter:brightness(1.12)}
+.timer{display:flex;align-items:center;color:#eab308}
+.chip{position:relative;overflow:hidden;display:flex;align-items:center;padding:0 9px;
+  font-size:10px;font-weight:800;letter-spacing:.4px;white-space:nowrap;border-radius:8px;
+  color:#cbd5e1;background:rgba(148,163,184,.15);border:1px solid rgba(148,163,184,.3)}
+.chip.on{color:#4ade80;background:rgba(34,197,94,.2);border-color:rgba(34,197,94,.4)}
+.chip:hover{filter:brightness(1.2)}
+.glabel{position:relative}
+.ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.35);pointer-events:none}
+.dg{display:inline-block}
+.bwrap{display:grid;grid-template-rows:0fr;margin-bottom:-10px;opacity:0;visibility:hidden;
+  transition:grid-template-rows .25s ease,margin .25s ease,opacity .2s ease,visibility .25s}
+.bwrap.show{grid-template-rows:1fr;margin-bottom:0;opacity:1;visibility:visible}
+.banner{min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:11px;font-weight:600;line-height:1.3;color:#fca5a5}
+.resume{flex-shrink:0;padding:4px 8px;font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:4px;
+  color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
+
+/* settings panel */
+.panel{display:flex;flex-direction:column;gap:8px;overflow:hidden;
+  max-height:0;opacity:0;visibility:hidden;padding-top:0;margin-top:-10px;
+  border-top:0 solid rgba(255,255,255,.08);
+  transition:max-height .25s ease,opacity .2s ease,padding .25s ease,margin .25s ease,border-width .25s ease,visibility .25s}
+.panel.open{max-height:260px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
+.srow{display:flex;align-items:center;gap:8px}
+.slabel{flex-shrink:0;width:52px;font-size:10px;font-weight:800;letter-spacing:.5px;color:#cbd5e1}
+.seg{position:relative;flex:1;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;
+  background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.08);border-radius:8px}
+.seg button{position:relative;z-index:1;padding:5px 0;font-size:11px;font-weight:600;letter-spacing:.2px;color:#b6c2d3;border-radius:6px}
+.seg button:hover{color:#fff}
+.seg button.on{color:#fff;font-weight:800}
+.thumb{position:absolute;top:2px;bottom:2px;left:0;width:0;border-radius:6px;pointer-events:none;
+  background:rgba(56,189,248,.22);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(56,189,248,.5);
+  transition:transform .2s ease,width .2s ease}
+.reset{width:100%;padding:6px 0;font-size:11px;font-weight:800;letter-spacing:.5px;color:#cbd5e1;
+  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);border-radius:6px}
+.reset:hover{border-color:#ef4444;color:#ef4444}
+
+.tip{position:fixed;left:0;top:0;z-index:10000000;max-width:220px;padding:5px 8px;border-radius:6px;
+  background:#0b1220;border:1px solid rgba(255,255,255,.15);box-shadow:0 4px 14px rgba(0,0,0,.6);
+  color:#e2e8f0;font:600 11px/1.35 Inter,-apple-system,system-ui,sans-serif;
+  pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s ease}
+.tip.show{opacity:1;visibility:visible}
+
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+`;
+
 const css = (el, styles) => Object.assign(el.style, styles);
+
+// Tiny element factory: h('button', 'cls', { tip: '...' })
+function h(tag, cls, props) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  const { tip, ...rest } = props || {};
+  if (tip) e.dataset.tip = tip;
+  return Object.assign(e, rest);
+}
 
 // --- Storage (chrome.storage.local) ---
 function saveSettings(patch) {
@@ -130,15 +251,7 @@ function randomBetween(min, max) {
   return Math.round(min + Math.random() * (max - min));
 }
 
-function hexToRgba(hex, alpha) {
-  const h = hex.replace('#', '');
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-// One color drives the border, glow, dot and status text
+// One color drives the accent bar, dot and status text
 function currentTone() {
   if (!isBotEnabled) return '#ef4444';
   if (currentStatus.text === 'STANDBY') return '#22c55e';
@@ -177,7 +290,7 @@ function updateHUDStatus(text, color) {
 
 // --- Floating HUD UI ---
 function createControlPanel() {
-  if (!document.body || document.getElementById('aq-hud')) return;
+  if (!document.body || document.getElementById('aq-host')) return;
 
   // Clean up listeners from a previous HUD instance
   if (hudAbort) hudAbort.abort();
@@ -185,22 +298,14 @@ function createControlPanel() {
   const { signal } = hudAbort;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const hud = document.createElement('div');
-  hud.id = 'aq-hud';
-  css(hud, {
-    position: 'fixed',
-    zIndex: '9999999',
-    width: '230px',
-    backgroundColor: 'rgba(13, 17, 23, 0.95)',
-    backdropFilter: 'blur(12px)',
-    border: '1px solid transparent',
-    borderRadius: '12px',
-    fontFamily: 'Inter, -apple-system, system-ui, sans-serif',
-    color: '#e2e8f0',
-    userSelect: 'none',
-    boxSizing: 'border-box',
-    transition: BASE_TRANSITION
-  });
+  // Shadow DOM host: isolates the HUD from the site's CSS
+  const host = h('div');
+  host.id = 'aq-host';
+  host.style.all = 'initial';
+  const root = host.attachShadow({ mode: 'open' });
+  const hud = h('div', 'hud');
+  const tipEl = h('div', 'tip');
+  root.append(h('style', '', { textContent: HUD_CSS }), hud, tipEl);
 
   // --- Positioning ---
   // The HUD is anchored to the BOTTOM edge plus the left or right edge, and scaled from that
@@ -208,11 +313,12 @@ function createControlPanel() {
   // window size, and makes minimize/expand/size changes grow upward from the bottom.
   let snapTimer = null;
   let isDragging = false;
+  let lift = 0; // px the HUD is nudged up to clear site UI
 
   function applyAnchor(side) {
     css(hud, {
       top: 'auto',
-      bottom: `${DOCK_PAD.bottom}px`,
+      bottom: `${DOCK_PAD.bottom + lift}px`,
       left: side === 'left' ? `${DOCK_PAD.left}px` : 'auto',
       right: side === 'right' ? `${DOCK_PAD.right}px` : 'auto',
       transformOrigin: `bottom ${side}`
@@ -236,8 +342,8 @@ function createControlPanel() {
 
   function resetToDefault() {
     clearTimeout(snapTimer);
-    saveSettings({ hudSide: 'left' });
-    applyAnchor('left');
+    saveSettings({ hudSide: DEFAULTS.hudSide });
+    applyAnchor(DEFAULTS.hudSide);
   }
 
   // On release: glide to the nearest bottom corner, then switch back to the bottom anchor
@@ -247,15 +353,16 @@ function createControlPanel() {
     const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - rect.width - DOCK_PAD.right;
     const targetTop = window.innerHeight - rect.height - DOCK_PAD.bottom;
 
-    hud.style.transition = `${BASE_TRANSITION}, left 0.2s ease, top 0.2s ease`;
+    const spring = 'cubic-bezier(.34, 1.56, .64, 1)'; // slight overshoot
+    hud.style.transition = `${BASE_TRANSITION}, left 0.35s ${spring}, top 0.35s ${spring}`;
     css(hud, { left: `${targetLeft}px`, top: `${targetTop}px`, right: 'auto', bottom: 'auto' });
     saveSettings({ hudSide: side });
 
     clearTimeout(snapTimer);
     snapTimer = setTimeout(() => {
-      hud.style.transition = BASE_TRANSITION;
+      hud.style.transition = '';
       if (!isDragging) applyAnchor(settings.hudSide);
-    }, 230);
+    }, 380);
   }
 
   // --- Idle fade ---
@@ -272,9 +379,41 @@ function createControlPanel() {
   hud.addEventListener('mouseenter', () => { hovering = true; wake(); });
   hud.addEventListener('mouseleave', () => { hovering = false; wake(1200); });
 
-  // Small icon next to a status: spinner while busy, pulsing dot, tick, or hidden
+  // --- Styled instant tooltips (any element with data-tip) ---
+  let tipTimer = null;
+  let tipTarget = null;
+
+  function hideTip() {
+    clearTimeout(tipTimer);
+    tipTarget = null;
+    tipEl.classList.remove('show');
+  }
+
+  function showTip(t) {
+    css(tipEl, { left: '0px', top: '0px' });
+    tipEl.textContent = t.dataset.tip;
+    const r = t.getBoundingClientRect();
+    const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), window.innerWidth - tw - 8);
+    const top = r.top - th - 8 >= 8 ? r.top - th - 8 : r.bottom + 8;
+    css(tipEl, { left: `${left}px`, top: `${top}px` });
+    tipEl.classList.add('show');
+  }
+
+  hud.addEventListener('mouseover', (e) => {
+    const t = e.target.closest('[data-tip]');
+    if (t === tipTarget) return;
+    hideTip();
+    if (!t || isDragging) return;
+    tipTarget = t;
+    tipTimer = setTimeout(() => showTip(t), 300);
+  });
+  hud.addEventListener('mouseleave', hideTip);
+  hud.addEventListener('mousedown', hideTip);
+
+  // Small icon next to the status: spinner while busy, tick, or hidden
   function makeStatusIcon(size) {
-    const el = document.createElement('span');
+    const el = h('span');
     css(el, {
       display: 'inline-flex',
       alignItems: 'center',
@@ -301,19 +440,6 @@ function createControlPanel() {
             [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
             { duration: 800, iterations: Infinity, easing: 'linear' }
           );
-        } else if (glyph === 'pulse') {
-          el.innerText = '';
-          css(el, { border: 'none', borderRadius: '50%', backgroundColor: color });
-          if (!reduceMotion) {
-            anim = el.animate(
-              [
-                { transform: 'scale(0.4)', opacity: 0.5 },
-                { transform: 'scale(0.8)', opacity: 1 },
-                { transform: 'scale(0.4)', opacity: 0.5 }
-              ],
-              { duration: 1400, iterations: Infinity, easing: 'ease-in-out' }
-            );
-          }
         } else {
           css(el, { border: 'none', borderRadius: '0', backgroundColor: 'transparent' });
           el.innerText = glyph === 'spin' ? '…' : glyph;
@@ -322,150 +448,98 @@ function createControlPanel() {
     };
   }
 
-  // Small press-in effect for clickable things
-  function addPress(el) {
-    const up = () => { el.style.transform = ''; };
-    el.addEventListener('mousedown', () => { el.style.transform = 'scale(0.97)'; });
-    el.addEventListener('mouseup', up);
-    el.addEventListener('mouseleave', up);
-  }
-
-  // --- Small icon buttons (gear, minimize) ---
-  function makeIconBtn(text, tip) {
-    const btn = document.createElement('button');
-    btn.innerText = text;
-    btn.title = tip;
-    let active = false;
-    let hover = false;
-    css(btn, {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      width: '24px',
-      height: '24px',
-      flexShrink: '0',
-      borderRadius: '6px',
-      borderWidth: '1px',
-      borderStyle: 'solid',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: 'bold',
-      padding: '0',
-      lineHeight: '1',
-      transition: 'all 0.15s ease'
-    });
-    function paint() {
-      const on = hover || active;
-      css(btn, {
-        backgroundColor: on ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.08)',
-        borderColor: on ? '#38bdf8' : 'rgba(255, 255, 255, 0.18)',
-        color: on ? '#38bdf8' : '#f1f5f9'
+  // Click ripple (coordinates are un-scaled so it also works at M/L sizes)
+  function addRipple(btn) {
+    btn.addEventListener('pointerdown', (e) => {
+      if (reduceMotion) return;
+      const r = btn.getBoundingClientRect();
+      const k = r.width / btn.offsetWidth || 1;
+      const d = Math.max(btn.offsetWidth, btn.offsetHeight) * 2;
+      const el = h('span', 'ripple');
+      css(el, {
+        width: `${d}px`,
+        height: `${d}px`,
+        left: `${(e.clientX - r.left) / k - d / 2}px`,
+        top: `${(e.clientY - r.top) / k - d / 2}px`
       });
-    }
-    btn.addEventListener('mouseenter', () => { hover = true; paint(); });
-    btn.addEventListener('mouseleave', () => { hover = false; paint(); });
-    paint();
-    addPress(btn);
-    return { btn, setActive(v) { active = v; paint(); } };
+      btn.appendChild(el);
+      el.animate(
+        [{ transform: 'scale(0)', opacity: 0.6 }, { transform: 'scale(1)', opacity: 0 }],
+        { duration: 450, easing: 'ease-out' }
+      ).onfinish = () => el.remove();
+    });
   }
 
-  // --- Header Bar ---
-  const header = document.createElement('div');
-  header.title = 'Drag to move, double-click to reset position';
-  css(header, {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '8px',
-    padding: '8px 12px',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '11px 11px 0 0',
-    cursor: 'grab'
-  });
+  // Digit roll: only the digits that changed slide in from below
+  function setRoll(el, text) {
+    if (el._t === text) return;
+    const prev = el._t;
+    el._t = text;
+    if (!prev || prev.length !== text.length || reduceMotion) {
+      el.replaceChildren(...[...text].map((c) => h('span', 'dg', { textContent: c })));
+      return;
+    }
+    [...text].forEach((c, i) => {
+      if (c === prev[i]) return;
+      const d = el.children[i];
+      d.textContent = c;
+      d.animate([{ transform: 'translateY(70%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    });
+  }
 
-  const titleGroup = document.createElement('div');
-  css(titleGroup, { display: 'flex', alignItems: 'center', gap: '8px', flex: '1', minWidth: '0' });
+  // Minimized pill hugs its content; expanded uses the CSS width. The width transition morphs between them.
+  function pillWidth() {
+    const kids = [...header.children].filter((c) => c.offsetWidth > 0);
+    const w = kids.reduce((sum, c) => sum + c.offsetWidth, 0) + (kids.length - 1) * 6 + 24;
+    return Math.max(110, Math.ceil(w));
+  }
 
-  const pulseDot = document.createElement('div');
-  pulseDot.id = 'aq-pulse-dot';
-  pulseDot.title = 'Bot state';
-  css(pulseDot, { width: '9px', height: '9px', borderRadius: '50%', flexShrink: '0' });
+  function fitWidth(instant) {
+    if (!hud.isConnected) return;
+    if (instant) hud.style.transition = 'none';
+    hud.style.width = isMinimized ? `${pillWidth()}px` : '';
+    if (instant) { void hud.offsetWidth; hud.style.transition = ''; }
+  }
 
-  const title = document.createElement('span');
-  title.innerText = 'AUTO-QUEUE';
-  css(title, { fontSize: '12px', fontWeight: '800', letterSpacing: '1px', color: '#38bdf8' });
+  const setIcon = (btn, key) => { btn.innerHTML = svgIcon(ICONS[key]); };
 
-  // Status pill (visible only when minimized)
-  const pill = document.createElement('div');
-  css(pill, { display: 'none', alignItems: 'center', gap: '8px', flex: '1', minWidth: '0' });
+  // --- Header: ring + status + minimized extras + gear + minimize ---
+  const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  const pillText = document.createElement('span');
-  css(pillText, {
-    fontSize: '12px',
-    fontWeight: '800',
-    letterSpacing: '0.3px',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    flex: '1',
-    minWidth: '0'
-  });
+  // Ring: pulsing dot in the middle, countdown arc around it
+  const ring = h('span', 'ring', { tip: 'Bot state' });
+  ring.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="8"/><circle class="prog" cx="10" cy="10" r="8"/><circle class="dot" cx="10" cy="10" r="3.5"/></svg>`;
+  const ringProg = ring.querySelector('.prog');
+  const pulseDot = ring.querySelector('.dot');
 
-  // Shows the click speed, or the join-timeout countdown while it is running
-  const pillSpeed = document.createElement('span');
-  css(pillSpeed, { fontSize: '11px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace', flexShrink: '0' });
+  const statusWrap = h('div', 'status');
+  const statusIcon = makeStatusIcon(12);
+  const statusText = h('span', 'stext');
+  statusWrap.append(statusIcon.el, statusText);
 
-  // "AR" tag: shown on the minimized pill while auto Ready Up is on
-  const pillAuto = document.createElement('span');
-  pillAuto.innerText = 'AR';
-  pillAuto.title = 'Auto Ready Up is on';
-  css(pillAuto, {
-    display: 'none',
-    flexShrink: '0',
-    fontSize: '10px',
-    fontWeight: '800',
-    padding: '1px 5px',
-    borderRadius: '4px',
-    color: '#4ade80',
-    backgroundColor: 'rgba(34, 197, 94, 0.2)',
-    border: '1px solid rgba(34, 197, 94, 0.4)'
-  });
-
-  const pillIcon = makeStatusIcon(12);
-  pill.appendChild(pillIcon.el);
-  pill.appendChild(pillText);
-  pill.appendChild(pillAuto);
-  pill.appendChild(pillSpeed);
-
-  // Right-click the minimized pill to start/stop the bot
-  pill.addEventListener('contextmenu', (e) => {
+  // Right-click the minimized header to start/stop the bot
+  statusWrap.addEventListener('contextmenu', (e) => {
+    if (!isMinimized) return;
     e.preventDefault();
     toggleBot();
   });
 
-  titleGroup.appendChild(pulseDot);
-  titleGroup.appendChild(title);
-  titleGroup.appendChild(pill);
+  // Minimized-only extras: "AR" tag and click speed / join countdown
+  const arTag = h('span', 'hx tag', { innerText: 'AUTO', tip: 'Auto-Ready is ON: the bot clicks Ready Up for you' });
+  const hdrTimer = h('span', 'hx num');
 
-  const gear = makeIconBtn('⚙', 'Settings');
-  const min = makeIconBtn('−', 'Minimize');
-  min.btn.id = 'aq-min-btn';
+  const gear = h('button', 'ibtn gear', { tip: 'Settings', ariaLabel: 'Settings' });
+  setIcon(gear, 'gear');
+  const min = h('button', 'ibtn');
 
-  const buttonGroup = document.createElement('div');
-  css(buttonGroup, { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' });
-  buttonGroup.appendChild(gear.btn);
-  buttonGroup.appendChild(min.btn);
-
-  header.appendChild(titleGroup);
-  header.appendChild(buttonGroup);
+  header.append(ring, statusWrap, arTag, hdrTimer, gear, min);
 
   // --- Dragging (snaps to the nearest bottom corner on release) ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
 
   header.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || buttonGroup.contains(e.target)) return;
+    if (e.button !== 0 || e.target.closest('button')) return;
     clearTimeout(snapTimer);
     isDragging = true;
     moved = false;
@@ -493,13 +567,22 @@ function createControlPanel() {
   window.addEventListener('mouseup', () => {
     if (!isDragging) return;
     isDragging = false;
-    header.style.cursor = 'grab';
+    header.style.cursor = '';
     if (moved) snapToCorner();
     else applyAnchor(settings.hudSide); // plain click: go back to the bottom anchor
     wake(1200);
   }, { signal });
 
-  header.addEventListener('dblclick', resetToDefault);
+  header.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    if (isMinimized) { // double-click the pill to expand
+      isMinimized = false;
+      saveSettings({ minimized: false });
+      applyMinimized();
+    } else {
+      resetToDefault();
+    }
+  });
 
   // --- Hotkey: Alt+Q toggles the bot ---
   window.addEventListener('keydown', (e) => {
@@ -511,217 +594,85 @@ function createControlPanel() {
   }, { signal });
 
   // --- Body ---
-  const body = document.createElement('div');
-  body.id = 'aq-body';
-  css(body, {
-    padding: '12px 14px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '10px',
-    overflow: 'hidden',
-    transition: reduceMotion ? 'none' : 'max-height 0.28s ease, opacity 0.2s ease, padding 0.28s ease, visibility 0.28s'
-  });
-
+  const body = h('div', 'body');
   let settingsOpen = false;
+
+  const panel = h('div', 'panel');
+  function paintSettings() { panel.classList.toggle('open', settingsOpen); }
 
   function closeSettings() {
     settingsOpen = false;
     paintSettings();
-    gear.setActive(false);
+    gear.classList.remove('on');
   }
 
   // Close the settings panel on a click outside the HUD or on Esc
   window.addEventListener('mousedown', (e) => {
-    if (settingsOpen && !hud.contains(e.target)) closeSettings();
+    if (settingsOpen && !e.composedPath().includes(hud)) closeSettings();
   }, { signal });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && settingsOpen) closeSettings();
   }, { signal });
 
-  function applyMinimized() {
+  function applyMinimized(instant) {
     if (isMinimized && settingsOpen) closeSettings();
-    css(body, isMinimized
-      ? { maxHeight: '0px', opacity: '0', visibility: 'hidden', paddingTop: '0px', paddingBottom: '0px' }
-      : { maxHeight: '700px', opacity: '1', visibility: 'visible', paddingTop: '12px', paddingBottom: '12px' });
-    gear.btn.style.display = isMinimized ? 'none' : 'flex';
-    min.btn.innerText = isMinimized ? '+' : '−';
-    min.btn.title = isMinimized ? 'Expand' : 'Minimize';
-    title.style.display = isMinimized ? 'none' : 'inline';
-    pill.style.display = isMinimized ? 'flex' : 'none';
-    header.style.borderRadius = isMinimized ? '11px' : '11px 11px 0 0';
-    header.style.borderBottom = isMinimized ? 'none' : '1px solid rgba(255, 255, 255, 0.08)';
+    hud.classList.toggle('min', isMinimized);
+    setIcon(min, isMinimized ? 'plus' : 'minus');
+    min.dataset.tip = min.ariaLabel = isMinimized ? 'Expand' : 'Minimize';
+    header.dataset.tip = isMinimized
+      ? 'Double-click to expand · right-click to start/stop'
+      : 'Drag to move · double-click to reset position';
+    fitWidth(instant);
   }
 
   // The HUD is anchored to the bottom, so it collapses down and expands upward on its own
-  min.btn.addEventListener('click', (e) => {
+  min.addEventListener('click', (e) => {
     e.stopPropagation();
     isMinimized = !isMinimized;
     saveSettings({ minimized: isMinimized });
     applyMinimized();
   });
 
-  // --- Status block (largest text in the HUD) ---
-  const statusBlock = document.createElement('div');
-  statusBlock.title = 'What the bot is doing right now';
-  css(statusBlock, {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '2px',
-    paddingBottom: '10px',
-    borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
-  });
-
-  const statusLabel = document.createElement('span');
-  statusLabel.innerText = 'STATUS';
-  css(statusLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '1px', color: '#94a3b8' });
-
-  const statusVal = document.createElement('span');
-  statusVal.id = 'aq-status-val';
-  css(statusVal, { display: 'block', fontSize: '15px', fontWeight: '800', letterSpacing: '0.4px' });
-
-  // Join-timeout countdown (hidden unless the timeout is running)
-  const timerRow = document.createElement('div');
-  timerRow.title = 'The bot stops itself if it cannot get into the queue before this runs out';
-  css(timerRow, {
-    display: 'none',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: '4px'
-  });
-
-  const timerLabel = document.createElement('span');
-  timerLabel.innerText = 'JOIN TIMEOUT';
-  css(timerLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#cbd5e1' });
-
-  const timerVal = document.createElement('span');
-  css(timerVal, { fontSize: '12px', fontWeight: '800', color: '#eab308', fontFamily: 'monospace' });
-
-  timerRow.appendChild(timerLabel);
-  timerRow.appendChild(timerVal);
-
-  // Countdown bar: drains during the Ready Up delay and the join timeout
-  const barTrack = document.createElement('div');
-  css(barTrack, {
-    display: 'none',
-    height: '3px',
-    marginTop: '6px',
-    borderRadius: '2px',
-    overflow: 'hidden',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)'
-  });
-  const barFill = document.createElement('div');
-  css(barFill, {
-    height: '100%',
-    width: '100%',
-    borderRadius: '2px',
-    transition: reduceMotion ? 'none' : 'width 0.2s linear'
-  });
-  barTrack.appendChild(barFill);
-
-  statusBlock.appendChild(statusLabel);
-  const statusIcon = makeStatusIcon(14);
-  const statusRow = document.createElement('div');
-  css(statusRow, { display: 'flex', alignItems: 'center', gap: '7px' });
-  statusRow.appendChild(statusIcon.el);
-  statusRow.appendChild(statusVal);
-  statusBlock.appendChild(statusRow);
-  statusBlock.appendChild(timerRow);
-  statusBlock.appendChild(barTrack);
-
   // Pause banner: why the bot auto-paused, with a Resume button
-  const banner = document.createElement('div');
-  css(banner, {
-    display: 'none',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '8px',
-    marginTop: '6px'
-  });
-  const bannerText = document.createElement('span');
-  css(bannerText, { fontSize: '11px', fontWeight: '600', lineHeight: '1.3', color: '#fca5a5' });
-  const resumeBtn = document.createElement('button');
-  resumeBtn.innerText = 'RESUME';
-  css(resumeBtn, {
-    flexShrink: '0',
-    padding: '4px 8px',
-    fontSize: '11px',
-    fontWeight: '800',
-    letterSpacing: '0.5px',
-    borderRadius: '4px',
-    cursor: 'pointer',
-    transition: 'all 0.15s ease',
-    color: '#4ade80',
-    backgroundColor: 'rgba(34, 197, 94, 0.2)',
-    border: '1px solid rgba(34, 197, 94, 0.4)'
-  });
-  addPress(resumeBtn);
+  const bwrap = h('div', 'bwrap');
+  const banner = h('div', 'banner');
+  const bannerText = h('span');
+  const resumeBtn = h('button', 'resume', { innerText: 'RESUME' });
   resumeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleBot();
   });
-  banner.appendChild(bannerText);
-  banner.appendChild(resumeBtn);
-  statusBlock.appendChild(banner);
+  banner.append(bannerText, resumeBtn);
+  bwrap.appendChild(banner);
 
-  let lastTimerKey = null;
-  function renderTimer(force) {
-    // Bar: Ready Up delay first, else the join timeout
-    let frac = null;
-    let barColor = '#eab308';
-    if (readyClickAt !== null && readyDelayMs > 0) {
-      frac = (readyClickAt - Date.now()) / readyDelayMs;
-    } else if (joinDeadline !== null && settings.joinTimeoutMin > 0) {
-      frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
-      barColor = '#38bdf8';
-    }
-    if (frac === null) {
-      barTrack.style.display = 'none';
-      barFill.style.width = '100%';
-    } else {
-      barTrack.style.display = 'block';
-      barFill.style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
-      barFill.style.backgroundColor = barColor;
-    }
+  // Main row: START/STOP + join countdown + Ready Up mode chip
+  const row = h('div', 'row');
 
-    let text = null;
-    if (joinDeadline !== null) {
-      const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
-      text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
-    }
-    const key = `${text}|${clickIntervalMs}`;
-    if (!force && key === lastTimerKey) return;
-    lastTimerKey = key;
-
-    if (text) {
-      timerRow.style.display = 'flex';
-      timerVal.innerText = text;
-      pillSpeed.innerText = text;
-      pillSpeed.style.color = '#eab308';
-    } else {
-      timerRow.style.display = 'none';
-      pillSpeed.innerText = `${clickIntervalMs}ms`;
-      pillSpeed.style.color = '#38bdf8';
-    }
-  }
-
-  // --- Main Toggle Button ---
-  const toggleBtn = document.createElement('button');
-  toggleBtn.id = 'aq-toggle-btn';
-  toggleBtn.title = 'Start / stop the bot (Alt+Q)';
-  css(toggleBtn, {
-    width: '100%',
-    padding: '10px 0',
-    fontSize: '12px',
-    fontWeight: '800',
-    letterSpacing: '0.5px',
-    border: 'none',
-    borderRadius: '8px',
-    cursor: 'pointer',
-    transition: 'all 0.2s ease',
-    color: '#ffffff'
+  const toggleBtn = h('button', 'go', { tip: 'Start / stop the bot (Alt+Q)' });
+  const toggleLabel = h('span', 'glabel');
+  toggleBtn.appendChild(toggleLabel);
+  toggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleBot();
   });
 
-  addPress(toggleBtn);
+  const bodyTimer = h('span', 'num timer', {
+    hidden: true,
+    tip: 'The bot stops itself if it cannot get into the queue before this runs out'
+  });
+
+  // Green = the bot clicks Ready Up for you, grey = you click it yourself
+  const readyChip = h('button', 'chip', { textContent: 'AUTO-READY' });
+  readyChip.setAttribute('role', 'switch');
+  readyChip.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isAutoReadyEnabled = !isAutoReadyEnabled;
+    saveSettings({ autoReady: isAutoReadyEnabled });
+    renderReadyState();
+  });
+
+  row.append(toggleBtn, bodyTimer, readyChip);
+  [toggleBtn, readyChip].forEach(addRipple);
 
   let pulseAnim = null;
   function syncPulse() {
@@ -730,7 +681,7 @@ function createControlPanel() {
         pulseAnim = pulseDot.animate(
           [
             { transform: 'scale(1)', opacity: 1 },
-            { transform: 'scale(1.5)', opacity: 0.55 },
+            { transform: 'scale(1.4)', opacity: 0.55 },
             { transform: 'scale(1)', opacity: 1 }
           ],
           { duration: 1600, iterations: Infinity, easing: 'ease-in-out' }
@@ -744,195 +695,110 @@ function createControlPanel() {
 
   function renderStatus(flash) {
     const tone = currentTone();
-    css(hud, {
-      borderColor: hexToRgba(tone, 0.6),
-      boxShadow: `0 10px 30px rgba(0, 0, 0, 0.8), 0 0 18px ${hexToRgba(tone, 0.35)}`
-    });
-    css(pulseDot, { backgroundColor: tone, boxShadow: `0 0 10px ${tone}` });
-    statusVal.innerText = currentStatus.text;
-    statusVal.style.color = tone;
-    pillText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
-    pillText.title = currentStatus.text; // full text on hover
-    pillText.style.color = tone;
+    hud.style.setProperty('--tone', tone);
+    statusText.innerText = PILL_LABELS[currentStatus.text] || currentStatus.text;
+    statusWrap.dataset.tip = currentStatus.text; // full text on hover
     const glyph = statusGlyph(currentStatus.text);
-    statusIcon.set(glyph, tone);
-    pillIcon.set(glyph === 'pulse' ? '' : glyph, tone); // header dot already pulses when minimized
+    statusIcon.set(glyph === 'pulse' ? '' : glyph, tone); // the ring dot already pulses
+    fitWidth();
 
     if (flash) {
-      if (!reduceMotion) {
-        const frames = [{ opacity: 0.25 }, { opacity: 1 }];
-        statusVal.animate(frames, { duration: 300, easing: 'ease-out' });
-        pillText.animate(frames, { duration: 300, easing: 'ease-out' });
-      }
+      if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
       wake(3000);
     }
   }
 
   renderToggleState = function () {
-    if (isBotEnabled) {
-      toggleBtn.innerText = 'ONLINE / READY';
-      toggleBtn.style.backgroundColor = '#16a34a';
-      toggleBtn.style.boxShadow = '0 0 12px rgba(34, 197, 94, 0.4)';
-    } else {
-      toggleBtn.innerText = 'OFFLINE / PAUSED';
-      toggleBtn.style.backgroundColor = '#dc2626';
-      toggleBtn.style.boxShadow = '0 0 12px rgba(220, 38, 38, 0.4)';
-    }
-    banner.style.display = !isBotEnabled && pauseReason ? 'flex' : 'none';
-    bannerText.innerText = pauseReason || '';
+    toggleLabel.innerText = isBotEnabled ? 'STOP' : 'START';
+    toggleBtn.classList.toggle('stop', isBotEnabled);
+    bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
+    if (pauseReason) bannerText.innerText = pauseReason; // keep the text while it slides out
+    hud.classList.toggle('off', !isBotEnabled && !pauseReason); // grey out when simply offline
     syncPulse();
     renderStatus(false);
   };
 
-  toggleBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleBot();
-  });
-
-  // --- Auto Ready-Up row ---
-  const readyRow = document.createElement('div');
-  readyRow.title = 'AUTO: clicks Ready Up for you after a short random delay. MANUAL: you click it yourself.';
-  css(readyRow, {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: '7px 10px',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    borderRadius: '6px',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    cursor: 'pointer'
-  });
-
-  readyRow.style.transition = 'transform 0.1s ease';
-  addPress(readyRow);
-
-  const readyLabel = document.createElement('span');
-  readyLabel.innerText = 'AUTO READY-UP';
-  css(readyLabel, { fontSize: '11px', fontWeight: '700', letterSpacing: '0.5px', color: '#e2e8f0' });
-
-  const readyBadge = document.createElement('span');
-  css(readyBadge, { fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '4px' });
-
   function renderReadyState() {
-    pillAuto.style.display = isAutoReadyEnabled ? 'inline-block' : 'none';
-    if (isAutoReadyEnabled) {
-      readyBadge.innerText = 'AUTO';
-      css(readyBadge, {
-        backgroundColor: 'rgba(34, 197, 94, 0.2)',
-        color: '#4ade80',
-        border: '1px solid rgba(34, 197, 94, 0.4)'
-      });
-    } else {
-      readyBadge.innerText = 'MANUAL';
-      css(readyBadge, {
-        backgroundColor: 'rgba(148, 163, 184, 0.15)',
-        color: '#cbd5e1',
-        border: '1px solid rgba(148, 163, 184, 0.3)'
-      });
-    }
+    arTag.hidden = !isAutoReadyEnabled;
+    readyChip.classList.toggle('on', isAutoReadyEnabled);
+    readyChip.setAttribute('aria-checked', String(isAutoReadyEnabled));
+    readyChip.dataset.tip = isAutoReadyEnabled
+      ? 'Auto-Ready is ON: the bot clicks Ready Up for you after a short random delay. Click to turn off.'
+      : 'Auto-Ready is OFF: you click Ready Up yourself when a match is found. Click to turn on.';
+    fitWidth();
   }
 
-  readyRow.addEventListener('click', (e) => {
-    e.stopPropagation();
-    isAutoReadyEnabled = !isAutoReadyEnabled;
-    saveSettings({ autoReady: isAutoReadyEnabled });
-    renderReadyState();
-  });
+  let lastTimerKey = null;
+  function renderTimer(force) {
+    // Ring: Ready Up delay first, else the join timeout
+    let frac = null;
+    let color = '#eab308';
+    if (readyClickAt !== null && readyDelayMs > 0) {
+      frac = (readyClickAt - Date.now()) / readyDelayMs;
+    } else if (joinDeadline !== null && settings.joinTimeoutMin > 0) {
+      frac = (joinDeadline - Date.now()) / (settings.joinTimeoutMin * 60000);
+      color = '#38bdf8';
+    }
+    if (frac === null) {
+      ringProg.style.opacity = '0';
+    } else {
+      ringProg.style.opacity = '1';
+      ringProg.style.stroke = color;
+      ringProg.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, Math.min(1, frac))));
+    }
 
-  readyRow.appendChild(readyLabel);
-  readyRow.appendChild(readyBadge);
+    let text = null;
+    if (joinDeadline !== null) {
+      const secs = Math.max(0, Math.ceil((joinDeadline - Date.now()) / 1000));
+      text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+    const key = `${text}|${clickIntervalMs}`;
+    if (!force && key === lastTimerKey) return;
+    lastTimerKey = key;
 
-  // --- Segmented control helper (used by the settings panel) ---
-  function makeSegmented(items, onPick) {
-    const bar = document.createElement('div');
-    css(bar, {
-      display: 'grid',
-      gridTemplateColumns: `repeat(${items.length}, 1fr)`,
-      padding: '2px',
-      backgroundColor: 'rgba(0, 0, 0, 0.35)',
-      border: '1px solid rgba(255, 255, 255, 0.08)',
-      borderRadius: '8px',
-      gap: '2px'
-    });
+    bodyTimer.hidden = !text;
+    if (text) setRoll(bodyTimer, text); else bodyTimer._t = null;
+    setRoll(hdrTimer, text || `${clickIntervalMs}ms`);
+    hdrTimer.style.color = text ? '#eab308' : '#38bdf8';
+  }
 
-    const buttons = items.map(({ label, value, tip }) => {
-      const btn = document.createElement('button');
-      btn.innerText = label;
-      if (tip) btn.title = tip;
-      css(btn, {
-        padding: '6px 0',
-        fontSize: '12px',
-        border: 'none',
-        borderRadius: '6px',
-        cursor: 'pointer',
-        transition: 'all 0.15s ease',
-        fontFamily: 'inherit',
-        letterSpacing: '0.3px'
-      });
-      btn.addEventListener('click', (e) => {
+  // --- Settings panel (opened with the gear): label-left, control-right rows ---
+  function makeRow(label, tip, items, onPick, def) {
+    const r = h('div', 'srow', { tip: `${tip} (double-click to reset)` });
+    r.appendChild(h('span', 'slabel', { innerText: label }));
+    const bar = h('div', 'seg');
+    const thumb = h('span', 'thumb');
+    bar.appendChild(thumb);
+    const buttons = items.map(({ label: text, value, tip: t }) => {
+      const b = h('button', '', { innerText: text });
+      if (t) b.dataset.tip = t;
+      b.addEventListener('click', (e) => {
         e.stopPropagation();
         onPick(value);
       });
-      addPress(btn);
-      bar.appendChild(btn);
-      return { btn, value };
+      bar.appendChild(b);
+      return { b, value };
     });
-
-    function setActive(active) {
-      buttons.forEach(({ btn, value }) => {
-        if (value === active) {
-          css(btn, {
-            backgroundColor: 'rgba(56, 189, 248, 0.22)',
-            color: '#ffffff',
-            fontWeight: '800',
-            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(56, 189, 248, 0.5)'
-          });
-        } else {
-          css(btn, { backgroundColor: 'transparent', color: '#b6c2d3', fontWeight: '600', boxShadow: 'none' });
-        }
-      });
-    }
-
-    return { bar, setActive };
+    bar.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) onPick(def);
+    });
+    r.appendChild(bar);
+    return {
+      row: r,
+      setActive(active) {
+        buttons.forEach(({ b, value }) => {
+          const on = value === active;
+          b.classList.toggle('on', on);
+          if (on) {
+            thumb.style.width = `${b.offsetWidth}px`;
+            thumb.style.transform = `translateX(${b.offsetLeft}px)`;
+          }
+        });
+      }
+    };
   }
 
-  function makeSectionHeader(text) {
-    const row = document.createElement('div');
-    css(row, { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
-    const label = document.createElement('span');
-    label.innerText = text;
-    css(label, { fontSize: '11px', fontWeight: '800', color: '#cbd5e1', letterSpacing: '0.5px' });
-    row.appendChild(label);
-    return { row, label };
-  }
-
-  // --- Settings panel (opened with the gear) ---
-  const settingsPanel = document.createElement('div');
-  css(settingsPanel, {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '10px',
-    overflow: 'hidden',
-    borderTopStyle: 'solid',
-    borderTopColor: 'rgba(255, 255, 255, 0.08)',
-    transition: reduceMotion ? 'none' : 'max-height 0.25s ease, opacity 0.2s ease, padding 0.25s ease, margin 0.25s ease, border-width 0.25s ease, visibility 0.25s'
-  });
-
-  // Slides open/closed (a negative margin cancels the body gap while closed)
-  function paintSettings() {
-    css(settingsPanel, settingsOpen
-      ? { maxHeight: '400px', opacity: '1', visibility: 'visible', paddingTop: '10px', marginTop: '0px', borderTopWidth: '1px' }
-      : { maxHeight: '0px', opacity: '0', visibility: 'hidden', paddingTop: '0px', marginTop: '-10px', borderTopWidth: '0px' });
-  }
-  paintSettings();
-
-  // Size
-  const sizeSection = document.createElement('div');
-  css(sizeSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
-  sizeSection.title = 'HUD size';
-
-  const sizeHeader = makeSectionHeader('SIZE');
-  const sizeSeg = makeSegmented(
+  const sizeSeg = makeRow('SIZE', 'HUD size',
     [
       { label: 'S', value: 'S', tip: 'Small' },
       { label: 'M', value: 'M', tip: 'Medium' },
@@ -942,35 +808,17 @@ function createControlPanel() {
       saveSettings({ size: v });
       applySize();
       sizeSeg.setActive(v);
-    }
+    },
+    DEFAULTS.size
   );
-  sizeSection.appendChild(sizeHeader.row);
-  sizeSection.appendChild(sizeSeg.bar);
 
-  // Click speed
-  const speedSection = document.createElement('div');
-  css(speedSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
-  speedSection.title = 'Minimum delay between Play clicks. Lower = faster.';
-
-  const speedHeader = makeSectionHeader('CLICK SPEED');
-  const activeLabel = document.createElement('span');
-  activeLabel.id = 'aq-active-speed-text';
-  css(activeLabel, { fontSize: '12px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace' });
-  speedHeader.row.appendChild(activeLabel);
-
-  const speedSeg = makeSegmented(
+  const speedSeg = makeRow('SPEED', 'Minimum delay between Play clicks. Lower = faster.',
     [250, 350, 500].map((ms) => ({ label: `${ms}ms`, value: ms, tip: `Wait ${ms}ms between Play clicks` })),
-    (ms) => updateActiveSpeed(ms)
+    (ms) => updateActiveSpeed(ms),
+    DEFAULTS.delay
   );
-  speedSection.appendChild(speedHeader.row);
-  speedSection.appendChild(speedSeg.bar);
 
-  // Join timeout
-  const timeoutSection = document.createElement('div');
-  css(timeoutSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
-  timeoutSection.title = 'Stop the bot if it cannot get into the queue in this time';
-
-  const timeoutSeg = makeSegmented(
+  const timeoutSeg = makeRow('TIMEOUT', 'Stop the bot if it cannot get into the queue in this time',
     [
       { label: '1m', value: 1 },
       { label: '2m', value: 2 },
@@ -981,55 +829,29 @@ function createControlPanel() {
       saveSettings({ joinTimeoutMin: v });
       joinDeadline = null; // restarts on the next Play click
       timeoutSeg.setActive(v);
-    }
+    },
+    DEFAULTS.joinTimeoutMin
   );
-  timeoutSection.appendChild(makeSectionHeader('JOIN TIMEOUT').row);
-  timeoutSection.appendChild(timeoutSeg.bar);
 
-  // Idle fade level
-  const fadeSection = document.createElement('div');
-  css(fadeSection, { display: 'flex', flexDirection: 'column', gap: '6px' });
-  fadeSection.title = 'How much the HUD dims when idle';
-
-  const fadeSeg = makeSegmented(
+  const fadeSeg = makeRow('FADE', 'How much the HUD dims when idle',
     [
       { label: 'Off', value: 'off', tip: 'Never dim' },
       { label: 'Dim', value: 'dim', tip: 'Dim to 40%' },
-      { label: 'Faint', value: 'faint', tip: 'Dim to 15%' }
+      { label: 'Faint', value: 'faint', tip: 'Dim to 25%' }
     ],
     (v) => {
       saveSettings({ fadeLevel: v });
       fadeSeg.setActive(v);
       wake();
-    }
+    },
+    DEFAULTS.fadeLevel
   );
-  fadeSection.appendChild(makeSectionHeader('IDLE FADE').row);
-  fadeSection.appendChild(fadeSeg.bar);
-
-  settingsPanel.appendChild(sizeSection);
-  settingsPanel.appendChild(speedSection);
-  settingsPanel.appendChild(timeoutSection);
-  settingsPanel.appendChild(fadeSection);
 
   // Reset the HUD options (not the bot on/off state or match tracking)
-  const resetBtn = document.createElement('button');
-  resetBtn.innerText = 'RESET SETTINGS';
-  resetBtn.title = 'Restore size, speed, timeout, toggles and position to defaults';
-  css(resetBtn, {
-    width: '100%',
-    padding: '7px 0',
-    fontSize: '11px',
-    fontWeight: '800',
-    letterSpacing: '0.5px',
-    borderRadius: '6px',
-    border: '1px solid rgba(255, 255, 255, 0.18)',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    color: '#cbd5e1',
-    cursor: 'pointer',
-    transition: 'all 0.15s ease'
+  const resetBtn = h('button', 'reset', {
+    innerText: 'RESET SETTINGS',
+    tip: 'Restore size, speed, timeout, toggles and position to defaults'
   });
-  resetBtn.addEventListener('mouseenter', () => css(resetBtn, { borderColor: '#ef4444', color: '#ef4444' }));
-  resetBtn.addEventListener('mouseleave', () => css(resetBtn, { borderColor: 'rgba(255, 255, 255, 0.18)', color: '#cbd5e1' }));
   resetBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const patch = {};
@@ -1041,38 +863,32 @@ function createControlPanel() {
     isMinimized = settings.minimized;
     refresh();
   });
-  addPress(resetBtn);
-  settingsPanel.appendChild(resetBtn);
+
+  panel.append(sizeSeg.row, speedSeg.row, timeoutSeg.row, fadeSeg.row, resetBtn);
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
     if (persist) saveSettings({ delay: ms });
-    activeLabel.innerText = `${ms}ms`;
     speedSeg.setActive(ms);
     renderTimer(true);
   }
 
-  gear.btn.addEventListener('click', (e) => {
+  gear.addEventListener('click', (e) => {
     e.stopPropagation();
     settingsOpen = !settingsOpen;
     paintSettings();
-    gear.setActive(settingsOpen);
+    gear.classList.toggle('on', settingsOpen);
   });
 
   // --- Assemble ---
-  body.appendChild(statusBlock);
-  body.appendChild(toggleBtn);
-  body.appendChild(readyRow);
-  body.appendChild(settingsPanel);
-
-  hud.appendChild(header);
-  hud.appendChild(body);
+  body.append(bwrap, row, panel);
+  hud.append(header, body);
 
   // Apply saved state, then dock to the saved bottom corner (no size math needed)
   applyMinimized();
   applySize();
   applyAnchor(settings.hudSide);
-  document.body.appendChild(hud);
+  document.body.appendChild(host);
 
   // Remaining initial renders
   renderReadyState();
@@ -1081,6 +897,8 @@ function createControlPanel() {
   fadeSeg.setActive(settings.fadeLevel);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
+  fitWidth(true);
+
   // Re-apply every saved setting to the HUD (used when another tab changes them)
   function refresh() {
     applyMinimized();
@@ -1106,13 +924,46 @@ function createControlPanel() {
       { duration: 350, easing: 'ease-out' }
     );
   }
+
+  // Nudge the HUD up when it sits on top of fixed site UI (toolbar, + button, toasts)
+  function avoidSiteUI() {
+    if (isDragging || document.hidden || !hud.isConnected) return;
+    const r = hud.getBoundingClientRect();
+    const base = r.bottom + lift;  // bottom edge without the current nudge
+    const top = r.top + lift;
+    let need = 0;
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 3; j++) {
+        const x = r.left + (r.width * (i + 0.5)) / 4;
+        const y = top + ((base - top) * (j + 0.5)) / 3;
+        for (const el of document.elementsFromPoint(x, y)) {
+          if (el === host || el === document.documentElement || el === document.body) continue;
+          let n = el;
+          while (n && n !== document.body && getComputedStyle(n).position !== 'fixed') n = n.parentElement;
+          if (!n || n === document.body) continue;
+          const b = n.getBoundingClientRect();
+          if (b.height > 200) continue; // full-screen layers are not "UI in the way"
+          need = Math.max(need, base - b.top + 8);
+        }
+      }
+    }
+    const next = Math.min(140, Math.max(0, Math.round(need)));
+    if (Math.abs(next - lift) > 1) {
+      lift = next;
+      applyAnchor(settings.hudSide);
+    }
+  }
+  const siteTimer = setInterval(avoidSiteUI, 1000);
+  signal.addEventListener('abort', () => clearInterval(siteTimer));
+  window.addEventListener('resize', avoidSiteUI, { signal });
+  avoidSiteUI();
+
   wake(3000);
 }
 
-// --- Element Finders ---
+// --- Element Finders (the HUD lives in a Shadow DOM, so document queries never see it) ---
 function findReadyButton() {
   for (const el of document.querySelectorAll(CLICKABLE)) {
-    if (el.closest('#aq-hud')) continue;
     if ((el.textContent || '').toUpperCase().includes('READY UP') && isVisible(el)) return el;
   }
   return null;
@@ -1120,7 +971,7 @@ function findReadyButton() {
 
 function findPlayButton() {
   for (const el of document.querySelectorAll(CLICKABLE)) {
-    if (el.closest('#aq-hud') || el.closest('header') || el.closest('nav')) continue;
+    if (el.closest('header') || el.closest('nav')) continue;
     const txt = (el.textContent || '').trim().toUpperCase();
     if ((txt === '+ PLAY' || txt === 'PLAY') && isUsable(el)) return el;
   }
@@ -1223,7 +1074,7 @@ function runTick() {
     return;
   }
 
-  // Join timeout: still not in a queue after 2 minutes of trying, so stop the bot
+  // Join timeout: still not in a queue after the chosen time of trying, so stop the bot
   const now = Date.now();
   if (joinDeadline !== null && now >= joinDeadline) {
     pauseBot('JOIN TIMEOUT (PAUSED)');
@@ -1295,7 +1146,7 @@ function start() {
   new MutationObserver((mutations) => {
     for (const m of mutations) {
       const node = m.target.nodeType === 1 ? m.target : m.target.parentElement;
-      if (node && node.closest && node.closest('#aq-hud')) continue;
+      if (node && node.closest && node.closest('#aq-host')) continue;
       createControlPanel(); // no-op if HUD already exists
       queueTick();
       return;
