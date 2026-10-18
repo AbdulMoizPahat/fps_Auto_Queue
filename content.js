@@ -15,7 +15,7 @@ const DEFAULTS = {
   skin: 'glass',      // HUD look: 'glass' | 'carbon' | 'neon'
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1), border-radius 0.3s ease';
+const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1), border-radius 0.3s ease, backdrop-filter 0.3s ease';
 const TICKS = 12;     // segments in the reactor ring (join-timeout countdown)
 
 // --- State ---
@@ -109,7 +109,7 @@ const HUD_CSS = `
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
-  transition:transform .35s cubic-bezier(.34,1.8,.5,1),background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
+  transition:transform .35s cubic-bezier(.34,1.8,.5,1),translate .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
 button:active{transform:scale(.94);transition-duration:.08s}
 button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
@@ -117,7 +117,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:12px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
   background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px) saturate(1.5);
   border:1px solid rgba(255,255,255,.1);border-radius:var(--r);
-  box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
+  box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) 12px 32px rgba(0,0,0,.6);
   font:12px Inter,-apple-system,system-ui,sans-serif;color:#e2e8f0;user-select:none;
   transition:${BASE_TRANSITION}}
 
@@ -144,7 +144,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 @keyframes aq-spin{to{transform:rotate(360deg)}}
 
 /* lifted while dragging */
-.hud.drag{scale:1.03;box-shadow:inset 0 1px 0 var(--hl),0 4px 10px rgba(0,0,0,.4),0 22px 48px rgba(0,0,0,.7)}
+.hud.drag{scale:1.03;box-shadow:inset 0 1px 0 var(--hl),0 4px 10px rgba(0,0,0,.4),var(--sx,0px) 22px 48px rgba(0,0,0,.7)}
 
 /* header: ring + status + (minimized extras) + gear + minimize */
 .hdr{display:flex;align-items:center;gap:6px;padding:6px 10px 6px 12px;cursor:grab;
@@ -267,7 +267,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .bwrap.show .resume{animation:aq-nudge 1.6s ease-out infinite}
 
 /* pill breathing glow while running */
-@keyframes aq-glow{50%{box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6),0 0 16px color-mix(in srgb,var(--tone) 50%,transparent)}}
+@keyframes aq-glow{50%{box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) 12px 32px rgba(0,0,0,.6),0 0 16px color-mix(in srgb,var(--tone) 50%,transparent)}}
 .hud.run.min:not([data-skin=neon]){animation:aq-glow 3s ease-in-out infinite}
 
 /* round 4 */
@@ -285,6 +285,23 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   transition:transform .2s ease,width .2s ease,background-color .2s ease,box-shadow .2s ease}
 .risky .thumb{background:rgba(245,158,11,.25);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(245,158,11,.6)}
 .hud.min:not([data-skin=carbon]){--r:22px}
+
+/* round 5 */
+.halo{transform-box:fill-box;transform-origin:center;transition:stroke .3s ease,opacity .3s ease,transform .3s ease}
+.hud:hover .halo{opacity:.7;transform:scale(1.25)}
+.trace{filter:drop-shadow(0 0 3px var(--tone))}
+.srow{margin:0 -4px;padding:0 4px;border-radius:6px;transition:background-color .15s ease}
+.srow:hover{background:rgba(255,255,255,.04)}
+.srow:hover .slabel{color:#fff}
+.hud[data-skin=carbon] .stext{font-weight:900;letter-spacing:.06em}
+.hud[data-skin=neon] .stext{letter-spacing:.2em;text-shadow:0 0 8px color-mix(in srgb,var(--tone) 70%,transparent)}
+.hud[data-skin=carbon] .tick{stroke-linecap:butt}
+.hud[data-skin=neon] .tick{stroke-width:3.2}
+.hud[data-skin=neon] .tick.lit{filter:drop-shadow(0 0 5px var(--rc,#38bdf8))}
+.hud[data-skin=glass]:has(.panel.open){backdrop-filter:blur(20px) saturate(1.5)}
+.hud[data-skin=neon]:has(.panel.open){backdrop-filter:blur(18px)}
+.go,.chip,.seg{border-radius:max(4px,calc(var(--r) - 4px))}
+.ibtn,.reset,.thumb,.seg button{border-radius:max(3px,calc(var(--r) - 6px))}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
@@ -415,10 +432,12 @@ function createControlPanel() {
       right: side === 'right' ? `${DOCK_PAD.right}px` : 'auto',
       transformOrigin: `bottom ${side}`
     });
+    hud.style.setProperty('--sx', side === 'left' ? '8px' : '-8px');
   }
 
   function applySkin() {
     hud.dataset.skin = settings.skin;
+    fitWidth();
   }
 
   function applySize() {
@@ -644,13 +663,18 @@ function createControlPanel() {
 
   header.append(ring, statusWrap, arTag, hdrTimer, gear, min);
 
-  // --- Dragging ---
+  // --- Dragging (starts after a 4px dead-zone so clicks never nudge the HUD) ---
   let moved = false;
   let offsetX = 0, offsetY = 0;
   let vx = 0, lastMoveAt = 0, tiltTimer = null;
+  let pending = null;
 
   header.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
+    pending = { x: e.clientX, y: e.clientY };
+  });
+
+  function beginDrag(p) {
     clearTimeout(snapTimer);
     isDragging = true;
     moved = false;
@@ -660,8 +684,8 @@ function createControlPanel() {
     islandSync();
     header.style.cursor = 'grabbing';
     const rect = hud.getBoundingClientRect();
-    offsetX = e.clientX - rect.left;
-    offsetY = e.clientY - rect.top;
+    offsetX = p.x - rect.left;
+    offsetY = p.y - rect.top;
     css(hud, {
       left: `${rect.left}px`,
       top: `${rect.top}px`,
@@ -670,9 +694,14 @@ function createControlPanel() {
       transformOrigin: 'top left'
     });
     wake();
-  });
+  }
 
   window.addEventListener('mousemove', (e) => {
+    if (pending) {
+      if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) < 4) return;
+      beginDrag(pending);
+      pending = null;
+    }
     if (!isDragging) return;
     moved = true;
     vx = vx * 0.6 + e.movementX * 0.4;
@@ -684,6 +713,7 @@ function createControlPanel() {
   }, { signal });
 
   window.addEventListener('mouseup', () => {
+    pending = null;
     if (!isDragging) return;
     isDragging = false;
     hud.classList.remove('drag');
@@ -843,6 +873,16 @@ function createControlPanel() {
   });
   toggleBtn.addEventListener('pointerleave', () => { toggleBtn.style.translate = ''; });
   [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
+
+  // Magnetic icon buttons (gear, minimize)
+  [gear, min].forEach((b) => {
+    b.addEventListener('pointermove', (e) => {
+      if (reduceMotion) return;
+      const r = b.getBoundingClientRect();
+      b.style.translate = `${(((e.clientX - r.left) / r.width - 0.5) * 4).toFixed(1)}px ${(((e.clientY - r.top) / r.height - 0.5) * 4).toFixed(1)}px`;
+    });
+    b.addEventListener('pointerleave', () => { b.style.translate = ''; });
+  });
 
   let pulseAnim = null;
   let panic = false;
@@ -1094,6 +1134,18 @@ function createControlPanel() {
     bar.addEventListener('dblclick', (e) => {
       if (e.target.closest('button')) onPick(def);
     });
+
+    // Scroll over a row to step through its options
+    let wheelAt = 0;
+    r.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (e.timeStamp - wheelAt < 150) return;
+      wheelAt = e.timeStamp;
+      const i = buttons.findIndex(({ b }) => b.classList.contains('on'));
+      const n = buttons[Math.min(buttons.length - 1, Math.max(0, i + Math.sign(e.deltaY)))];
+      if (n && n.value !== buttons[i]?.value) onPick(n.value);
+    }, { passive: false });
+
     r.appendChild(bar);
     return {
       row: r,
@@ -1204,12 +1256,22 @@ function createControlPanel() {
       { label: 'Neon', value: 'neon', tip: 'Clear body, glowing outline' }
     ],
     (v) => {
+      hud.dataset.skin = settings.skin; // undo hover-preview so the reveal still plays
       saveSettings({ skin: v });
       skinReveal();
       skinSeg.setActive(v);
     },
     DEFAULTS.skin
   );
+
+  // Hover a skin button to preview it; leaving reverts
+  const SKINS = ['glass', 'carbon', 'neon'];
+  const skinBar = skinSeg.row.querySelector('.seg');
+  skinBar.addEventListener('mouseover', (e) => {
+    const b = e.target.closest('button');
+    if (b) hud.dataset.skin = SKINS[[...skinBar.querySelectorAll('button')].indexOf(b)];
+  });
+  skinBar.addEventListener('mouseleave', applySkin);
 
   const resetBtn = h('button', 'reset', {
     innerText: 'RESET SETTINGS',
