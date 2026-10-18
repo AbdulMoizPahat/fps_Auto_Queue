@@ -15,7 +15,7 @@ const DEFAULTS = {
   skin: 'glass',      // HUD look: 'glass' | 'carbon' | 'neon'
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1)';
+const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1), border-radius 0.3s ease';
 const TICKS = 12;     // segments in the reactor ring (join-timeout countdown)
 
 // --- State ---
@@ -30,6 +30,7 @@ let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
 let pauseReason = null;   // why the bot auto-paused (shown in the banner)
+let pauseTone = '#ef4444'; // banner tint for the current pause reason
 
 let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 
@@ -54,6 +55,13 @@ const PAUSE_REASONS = {
   'BANNED (PAUSED)': 'The site says you are banned from queues.',
   'LEFT QUEUE (PAUSED)': 'You left the queue.',
   'JOIN TIMEOUT (PAUSED)': 'Could not get into a queue in time.'
+};
+
+// Banner tint for each auto-pause
+const PAUSE_TONES = {
+  'BANNED (PAUSED)': '#ef4444',
+  'LEFT QUEUE (PAUSED)': '#f59e0b',
+  'JOIN TIMEOUT (PAUSED)': '#fb923c'
 };
 
 // Status icon: spinner while busy, tick when done, none otherwise (the ring dot already pulses)
@@ -107,7 +115,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
 
 .hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:12px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
-  background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px);
+  background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px) saturate(1.5);
   border:1px solid rgba(255,255,255,.1);border-radius:var(--r);
   box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6);
   font:12px Inter,-apple-system,system-ui,sans-serif;color:#e2e8f0;user-select:none;
@@ -262,6 +270,22 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 @keyframes aq-glow{50%{box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.6),0 0 16px color-mix(in srgb,var(--tone) 50%,transparent)}}
 .hud.run.min:not([data-skin=neon]){animation:aq-glow 3s ease-in-out infinite}
 
+/* round 4 */
+.tick.hot{stroke:var(--tone);filter:drop-shadow(0 0 3px var(--tone))}
+.dot{stroke:var(--tone);stroke-width:0;transition:fill .3s ease,filter .3s ease,stroke-width .3s ease}
+.hud:not(.run) .dot{fill:transparent;stroke-width:1.6;filter:none}
+.gear:not(.on):hover svg{transform:rotate(30deg)}
+.banner{color:var(--bt,#fca5a5);border-left:2px solid var(--bt,#ef4444);padding-left:8px}
+.hud{--ac:#38bdf8}
+.hud[data-skin=carbon]{--ac:#fbbf24}
+.hud[data-skin=neon]{--ac:var(--tone)}
+.ibtn:hover,.ibtn.on{background:color-mix(in srgb,var(--ac) 25%,transparent);border-color:var(--ac);color:var(--ac)}
+.thumb{background:color-mix(in srgb,var(--ac) 22%,transparent);
+  box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px color-mix(in srgb,var(--ac) 50%,transparent);
+  transition:transform .2s ease,width .2s ease,background-color .2s ease,box-shadow .2s ease}
+.risky .thumb{background:rgba(245,158,11,.25);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(245,158,11,.6)}
+.hud.min:not([data-skin=carbon]){--r:22px}
+
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
 
@@ -340,6 +364,7 @@ function pauseBot(reasonText) {
   isBotEnabled = false;
   saveSettings({ enabled: false });
   pauseReason = PAUSE_REASONS[reasonText] || null;
+  pauseTone = PAUSE_TONES[reasonText] || '#ef4444';
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
@@ -407,7 +432,13 @@ function createControlPanel() {
     const maxTop = Math.max(pad, window.innerHeight - r.height - pad);
     const safeLeft = Math.round(Math.min(Math.max(pad, left), maxLeft));
     const safeTop = Math.round(Math.min(Math.max(pad, top), maxTop));
-    css(hud, { left: `${safeLeft}px`, top: `${safeTop}px`, bottom: 'auto', right: 'auto' });
+    const ox = left - safeLeft, oy = top - safeTop;
+    const over = Math.abs(ox) > 1 || Math.abs(oy) > 1;
+    css(hud, {
+      left: `${safeLeft}px`, top: `${safeTop}px`, bottom: 'auto', right: 'auto',
+      transformOrigin: `${ox > 1 ? 'right' : 'left'} ${oy > 1 ? 'bottom' : 'top'}`,
+      scale: over ? `${1 - Math.min(Math.abs(ox), 80) / 400} ${1 - Math.min(Math.abs(oy), 80) / 400}` : ''
+    });
   }
 
   function resetToDefault() {
@@ -457,14 +488,20 @@ function createControlPanel() {
   // --- Styled instant tooltips (any element with data-tip) ---
   let tipTimer = null;
   let tipTarget = null;
+  let warm = false;
+  let warmTimer = null;
 
   function hideTip() {
     clearTimeout(tipTimer);
     tipTarget = null;
     tipEl.classList.remove('show');
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => { warm = false; }, 500);
   }
 
   function showTip(t) {
+    clearTimeout(warmTimer);
+    warm = true;
     css(tipEl, { left: '0px', top: '0px' });
     tipEl.textContent = t.dataset.tip;
     const r = t.getBoundingClientRect();
@@ -484,7 +521,7 @@ function createControlPanel() {
     hideTip();
     if (!t || isDragging) return;
     tipTarget = t;
-    tipTimer = setTimeout(() => showTip(t), 300);
+    tipTimer = setTimeout(() => showTip(t), warm ? 0 : 300);
   });
   hud.addEventListener('mouseleave', hideTip);
   hud.addEventListener('mousedown', hideTip);
@@ -579,7 +616,8 @@ function createControlPanel() {
   // --- Header: ring + status + minimized extras + gear + minimize ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  const ring = h('span', 'ring', { tip: 'Bot state' });
+  const ring = h('span', 'ring', { tip: 'Bot state · double-click to start/stop' });
+  ring.addEventListener('dblclick', (e) => { e.stopPropagation(); toggleBot(); });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
   ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="halo" cx="14" cy="14" r="6.5"/><circle class="ping" cx="14" cy="14" r="4"/><circle class="dot" cx="14" cy="14" r="4"/></svg>`;
   const ticks = [...ring.querySelectorAll('.tick')];
@@ -651,6 +689,7 @@ function createControlPanel() {
     hud.classList.remove('drag');
     islandSync();
     hud.style.rotate = '';
+    hud.style.scale = '';
     clearTimeout(tiltTimer);
     header.style.cursor = '';
     const flicked = performance.now() - lastMoveAt < 80 && Math.abs(vx) > 6;
@@ -898,11 +937,31 @@ function createControlPanel() {
     hud.animate([{ translate: '0px' }, { translate: '-6px' }, { translate: '5px' }, { translate: '-3px' }, { translate: '2px' }, { translate: '0px' }], { duration: 380, easing: 'ease-out' });
   }
 
+  // Queue orbit: one bright tick circles the ring while IN QUEUE
+  let orbit = null;
+  let orbitI = 0;
+  signal.addEventListener('abort', () => clearInterval(orbit));
+  function syncOrbit() {
+    const on = currentStatus.text === 'IN QUEUE' && !reduceMotion;
+    if (on && !orbit) {
+      orbit = setInterval(() => {
+        ticks[orbitI % TICKS].classList.remove('hot');
+        orbitI++;
+        ticks[orbitI % TICKS].classList.add('hot');
+      }, 110);
+    } else if (!on && orbit) {
+      clearInterval(orbit);
+      orbit = null;
+      ticks.forEach((t) => t.classList.remove('hot'));
+    }
+  }
+
   function renderStatus(flash) {
     const tone = currentTone();
     const label = PILL_LABELS[currentStatus.text] || currentStatus.text;
     hud.style.setProperty('--tone', tone);
     hud.classList.toggle('busy', /JOINING|IN QUEUE/.test(currentStatus.text));
+    syncOrbit();
     statusText.innerText = label;
     statusWrap.dataset.tip = currentStatus.text;
     const glyph = statusGlyph(currentStatus.text);
@@ -912,6 +971,7 @@ function createControlPanel() {
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
       if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+      if (currentStatus.text === 'READIED UP') sweep('#4ade80');
       wake(3000);
     }
     if (!traceRaf) drawTrace();
@@ -921,11 +981,12 @@ function createControlPanel() {
   let wasOn = false;
   renderToggleState = function () {
     if (isBotEnabled && !wasOn) bootUp();
+    else if (!isBotEnabled && wasOn) sweep('#f87171', true);
     wasOn = isBotEnabled;
     setRoll(toggleLabel, isBotEnabled ? 'STOP' : 'START');
     toggleBtn.classList.toggle('stop', isBotEnabled);
     bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
-    if (pauseReason) bannerText.innerText = pauseReason;
+    if (pauseReason) { bannerText.innerText = pauseReason; banner.style.setProperty('--bt', pauseTone); }
     hud.classList.toggle('off', !isBotEnabled && !pauseReason);
     hud.classList.toggle('run', isBotEnabled);
     syncPulse();
@@ -952,16 +1013,19 @@ function createControlPanel() {
     { duration: 450, delay, easing: 'ease-out' }
   );
 
+  // One pass of light around the ring (boot-up, ready sweep, power-down)
+  function sweep(color, reverse) {
+    if (reduceMotion) return;
+    ticks.forEach((t, i) => t.animate([
+      { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' },
+      { stroke: color, strokeWidth: 3.6, filter: `drop-shadow(0 0 4px ${color})`, offset: 0.2 },
+      { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' }
+    ], { duration: 520, delay: (reverse ? TICKS - 1 - i : i) * 45, easing: 'ease-out' }));
+  }
+
   function bootUp() {
     if (reduceMotion) return;
-    ticks.forEach((t, i) => t.animate(
-      [
-        { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' },
-        { stroke: '#4ade80', strokeWidth: 3.6, filter: 'drop-shadow(0 0 4px #4ade80)', offset: 0.2 },
-        { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' }
-      ],
-      { duration: 520, delay: i * 45, easing: 'ease-out' }
-    ));
+    sweep('#4ade80');
     if (hud.dataset.skin === 'neon') {
       const on = getComputedStyle(hud).boxShadow;
       const f = [['none', 0], [on, 0.1], ['none', 0.2], [on, 0.35], ['none', 0.45], [on, 0.6], [on, 1]];
@@ -1076,10 +1140,14 @@ function createControlPanel() {
     (v) => {
       saveSettings({ joinTimeoutMin: v });
       joinDeadline = null;
-      timeoutSeg.setActive(v);
+      paintTimeout(v);
     },
     DEFAULTS.joinTimeoutMin
   );
+  const paintTimeout = (v) => {
+    timeoutSeg.setActive(v);
+    timeoutSeg.row.classList.toggle('risky', v === 0);
+  };
 
   const fadeSeg = makeRow('FADE', 'How much the HUD dims when idle',
     [
@@ -1198,7 +1266,7 @@ function createControlPanel() {
 
   renderReadyState();
   sizeSeg.setActive(settings.size);
-  timeoutSeg.setActive(settings.joinTimeoutMin);
+  paintTimeout(settings.joinTimeoutMin);
   fadeSeg.setActive(settings.fadeLevel);
   islandSeg.setActive(settings.island);
   skinSeg.setActive(settings.skin);
@@ -1213,7 +1281,7 @@ function createControlPanel() {
     if (!isDragging) applyAnchor(settings.hudSide);
     renderReadyState();
     sizeSeg.setActive(settings.size);
-    timeoutSeg.setActive(settings.joinTimeoutMin);
+    paintTimeout(settings.joinTimeoutMin);
     updateActiveSpeed(clickIntervalMs, false);
     fadeSeg.setActive(settings.fadeLevel);
     islandSeg.setActive(settings.island);
