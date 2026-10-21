@@ -31,6 +31,8 @@ let leftQueueSeen = false;
 let banCount = 0;
 let pauseReason = null;   // why the bot auto-paused (shown in the banner)
 let pauseTone = '#ef4444'; // banner tint for the current pause reason
+let pauseAt = 0;          // when the bot last auto-paused
+let autoOpened = false;   // true if the auto-pause expanded a minimized HUD
 
 let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 
@@ -82,6 +84,7 @@ const PILL_LABELS = {
   'JOINING QUEUE...': 'JOINING...',
   'PICKING PLAYERS': 'PICKING',
   'MATCH FINISHED': 'FINISHED',
+  'ACTIVE ELSEWHERE': 'ELSEWHERE',
 };
 
 // Match page phases, checked in order (first text match wins)
@@ -178,6 +181,12 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .min .gear{display:none}
 .island .mbtn{display:none}
 
+/* orb: paused + collapsed = just the ring */
+.hud.orb .status,.hud.orb .hx,.hud.orb .gear,.hud.orb .mbtn{display:none}
+.hud.orb .hdr{padding:6px;border-bottom:0}
+.hud.orb::before,.hud.orb .trace{display:none}
+.hud.orb[data-skin]{--r:999px}
+
 /* body */
 .body{width:248px;display:flex;flex-direction:column;gap:10px;padding:10px 12px;overflow:hidden;max-height:700px;
   transition:max-height .28s ease,opacity .2s ease,padding .28s ease,visibility .28s}
@@ -197,7 +206,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   box-shadow:inset 0 1px 0 rgba(255,255,255,.1),inset 0 -1px 0 rgba(0,0,0,.25)}
 .chip.on{color:#4ade80;background:rgba(34,197,94,.2);border-color:rgba(34,197,94,.4)}
 .chip:hover{filter:brightness(1.2)}
-.glabel{position:relative}
+.glabel{position:relative;display:inline-block;transition:translate .15s ease}
 .ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.35);pointer-events:none}
 .dg{display:inline-block}
 .bwrap{display:grid;grid-template-rows:0fr;margin-bottom:-10px;opacity:0;visibility:hidden;
@@ -272,6 +281,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 
 /* round 4 */
 .tick.hot{stroke:var(--tone);filter:drop-shadow(0 0 3px var(--tone))}
+.tick.wave{stroke:color-mix(in srgb,var(--tone) 50%,transparent)}
 .dot{stroke:var(--tone);stroke-width:0;transition:fill .3s ease,filter .3s ease,stroke-width .3s ease}
 .hud:not(.run) .dot{fill:transparent;stroke-width:1.6;filter:none}
 .gear:not(.on):hover svg{transform:rotate(30deg)}
@@ -302,6 +312,13 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud[data-skin=neon]:has(.panel.open){backdrop-filter:blur(18px)}
 .go,.chip,.seg{border-radius:max(4px,calc(var(--r) - 4px))}
 .ibtn,.reset,.thumb,.seg button{border-radius:max(3px,calc(var(--r) - 6px))}
+
+/* round 6: orb float */
+@keyframes aq-bob{50%{translate:0 -1.5px}}
+@keyframes aq-float{50%{translate:0 -1.5px;box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) 12px 32px rgba(0,0,0,.6),0 0 14px color-mix(in srgb,var(--tone) 45%,transparent)}}
+.hud.orb:not([data-skin=neon]){animation:aq-float 3.4s ease-in-out infinite}
+.hud.orb[data-skin=neon]{animation:aq-bob 3.4s ease-in-out infinite}
+.hud.orb.drag{animation:none}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
@@ -361,11 +378,49 @@ function isUsable(el) {
   return isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
 }
 
+// --- Tab owner: with several tabs open, only one clicks Play ---
+const TAB_ID = Math.random().toString(36).slice(2);
+const tabChannel = new BroadcastChannel('aq-owner');
+let owner = { id: TAB_ID, t: 0 };  // t = when it claimed; newest claim wins, id breaks ties
+let ownerSeen = Date.now();
+
+function claimOwner() {
+  owner = { id: TAB_ID, t: Date.now() };
+  tabChannel.postMessage(owner);
+}
+tabChannel.onmessage = (e) => {
+  const m = e.data;
+  if (m.t > owner.t || (m.t === owner.t && m.id >= owner.id)) owner = m;
+  if (m.id === owner.id) ownerSeen = Date.now();
+};
+function isOwner() {
+  if (owner.id === TAB_ID) return true;
+  if (Date.now() - ownerSeen < 6000) return false;
+  claimOwner(); // owner went silent (tab closed), take over
+  return true;
+}
+
+let manualSince = 0;      // when READY UP (MANUAL) started waiting on you
+let slowReady = false;    // true after 20s of waiting on a manual ready-up
+
+function mixHex(a, b, t) {
+  const n = (c, i) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16);
+  return '#' + [0, 1, 2].map((i) => Math.round(n(a, i) * (1 - t) + n(b, i) * t).toString(16).padStart(2, '0')).join('');
+}
+
+// Neon runs brighter, carbon runs muted
+function skinTone(c) {
+  if (!/^#[0-9a-f]{6}$/i.test(c)) return c;
+  if (settings.skin === 'neon') return mixHex(c, '#ffffff', 0.22);
+  if (settings.skin === 'carbon') return mixHex(c, '#8a8a8a', 0.25);
+  return c;
+}
+
 // One color drives the accent bar, dot and status text
 function currentTone() {
-  if (!isBotEnabled) return '#ef4444';
-  if (currentStatus.text === 'STANDBY') return '#22c55e';
-  return currentStatus.color;
+  if (!isBotEnabled || slowReady) return skinTone('#ef4444');
+  if (currentStatus.text === 'STANDBY') return skinTone('#22c55e');
+  return skinTone(currentStatus.color);
 }
 
 function toggleBot() {
@@ -386,11 +441,15 @@ function pauseBot(reasonText) {
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
   if (hudApi) hudApi.shake();
+  pauseAt = Date.now();
   if (isMinimized) { // expand so the reason banner and Resume button are visible
     isMinimized = false;
+    autoOpened = true;
     saveSettings({ minimized: false });
     if (hudApi) hudApi.refresh();
   }
+  // after 5s the HUD folds back down; the pill keeps showing the reason (hover to Resume)
+  setTimeout(() => { if (hudApi) hudApi.sleep(); }, 5000);
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
 }
 
@@ -437,6 +496,7 @@ function createControlPanel() {
 
   function applySkin() {
     hud.dataset.skin = settings.skin;
+    hud.style.setProperty('--tone', currentTone());
     fitWidth();
   }
 
@@ -491,6 +551,7 @@ function createControlPanel() {
   // --- Idle fade ---
   let fadeTimer = null;
   let hovering = false;
+  let near = false; // cursor within 30px of the HUD (island proximity wake)
 
   function wake(ms = 2500) {
     clearTimeout(fadeTimer);
@@ -618,6 +679,7 @@ function createControlPanel() {
   }
 
   function pillWidth() {
+    if (hud.classList.contains('orb')) return 42; // ring 28 + padding 12 + border 2 = a perfect circle
     const kids = [...header.children].filter((c) => c.offsetWidth > 0);
     const w = kids.reduce((sum, c) => sum + c.offsetWidth, 0) + (kids.length - 1) * 6 + 24;
     return Math.max(110, Math.ceil(w));
@@ -631,6 +693,11 @@ function createControlPanel() {
   }
 
   const setIcon = (btn, key) => { btn.innerHTML = svgIcon(ICONS[key]); };
+
+  // Orb: paused + collapsed (and no pause banner waiting) = just the ring
+  function syncOrb() {
+    hud.classList.toggle('orb', collapsed() && !isBotEnabled && !pauseReason);
+  }
 
   // --- Header: ring + status + minimized extras + gear + minimize ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
@@ -648,7 +715,8 @@ function createControlPanel() {
   const statusText = h('span', 'stext');
   statusWrap.append(statusIcon.el, statusText);
 
-  statusWrap.addEventListener('contextmenu', (e) => {
+  // Right-click the collapsed pill (or orb) to start/stop
+  header.addEventListener('contextmenu', (e) => {
     if (!collapsed()) return;
     e.preventDefault();
     toggleBot();
@@ -739,6 +807,15 @@ function createControlPanel() {
     }
   });
 
+  let nearAt = 0;
+  window.addEventListener('mousemove', (e) => {
+    if (!settings.island || isDragging || e.timeStamp - nearAt < 60) return;
+    nearAt = e.timeStamp;
+    const r = hud.getBoundingClientRect();
+    const n = e.clientX > r.left - 30 && e.clientX < r.right + 30 && e.clientY > r.top - 30 && e.clientY < r.bottom + 30;
+    if (n !== near) { near = n; islandSync(); }
+  }, { signal });
+
   // --- Hotkey: Alt+Q ---
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
@@ -753,7 +830,24 @@ function createControlPanel() {
   let settingsOpen = false;
 
   const panel = h('div', 'panel');
-  function paintSettings() { panel.classList.toggle('open', settingsOpen); islandSync(); }
+  let closingAnims = [];
+  function paintSettings() {
+    closingAnims.forEach((a) => a.cancel());
+    closingAnims = [];
+    if (!settingsOpen && panel.classList.contains('open') && !reduceMotion) {
+      const kids = [...panel.children];
+      closingAnims = kids.map((el, i) => {
+        const a = el.animate(
+          [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }],
+          { duration: 170, delay: (kids.length - 1 - i) * 30, easing: 'ease-in', fill: 'both' }
+        );
+        a.onfinish = () => a.cancel();
+        return a;
+      });
+    }
+    panel.classList.toggle('open', settingsOpen);
+    islandSync();
+  }
 
   function closeSettings() {
     settingsOpen = false;
@@ -778,11 +872,12 @@ function createControlPanel() {
 
   function applyMinimized(instant) {
     const c = collapsed();
-    if (wasCollapsed === true && !c && !reduceMotion) unfold();
+    if (wasCollapsed === true && !c && !reduceMotion) { unfold(); inhale(); }
     wasCollapsed = c;
     if (c && settingsOpen) closeSettings();
     hud.classList.toggle('min', c);
     hud.classList.toggle('island', settings.island);
+    syncOrb();
     setIcon(min, isMinimized ? 'plus' : 'minus');
     if (!reduceMotion && !settings.island) min.firstElementChild.animate([{ transform: 'rotate(-90deg)' }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
     min.dataset.tip = min.ariaLabel = isMinimized ? 'Expand' : 'Minimize';
@@ -796,12 +891,12 @@ function createControlPanel() {
 
   let islandTimer = null;
   function needsAttention() {
-    return (!isBotEnabled && !!pauseReason) || currentStatus.text === 'READY UP (MANUAL)';
+    return (!isBotEnabled && !!pauseReason && Date.now() - pauseAt < 5000) || currentStatus.text === 'READY UP (MANUAL)';
   }
   function islandSync() {
     clearTimeout(islandTimer);
     if (!settings.island) return;
-    const hold = hovering || isDragging || settingsOpen || needsAttention() || hud.matches(':has(:focus-visible)');
+    const hold = hovering || near || isDragging || settingsOpen || needsAttention() || hud.matches(':has(:focus-visible)');
     if (hold === islandAwake) return;
     islandTimer = setTimeout(() => { islandAwake = hold; applyMinimized(); }, hold ? 90 : 1500);
   }
@@ -870,8 +965,9 @@ function createControlPanel() {
     const dx = ((e.clientX - r.left) / r.width - 0.5) * 8;
     const dy = ((e.clientY - r.top) / r.height - 0.5) * 8;
     toggleBtn.style.translate = `${dx.toFixed(1)}px ${dy.toFixed(1)}px`;
+    toggleLabel.style.translate = `${(-dx * 0.7).toFixed(1)}px ${(-dy * 0.7).toFixed(1)}px`;
   });
-  toggleBtn.addEventListener('pointerleave', () => { toggleBtn.style.translate = ''; });
+  toggleBtn.addEventListener('pointerleave', () => { toggleBtn.style.translate = ''; toggleLabel.style.translate = ''; });
   [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
 
   // Magnetic icon buttons (gear, minimize)
@@ -886,10 +982,12 @@ function createControlPanel() {
 
   let pulseAnim = null;
   let panic = false;
+  const TEMPO = { 'STANDBY': 0.6, 'JOINING QUEUE...': 1.6, 'IN QUEUE': 1, 'WAITING ON PLAYERS': 0.8, 'READY UP (MANUAL)': 1.4 };
+  const rate = () => panic ? 2.4 : TEMPO[currentStatus.text] ?? (/MATCH|VETO|PICKING|SERVER/.test(currentStatus.text) ? 0.7 : 1);
   function setPanic(on) {
     if (on === panic) return;
     panic = on;
-    if (pulseAnim) pulseAnim.playbackRate = on ? 2.4 : 1;
+    if (pulseAnim) pulseAnim.playbackRate = rate();
   }
   function syncPulse() {
     if (isBotEnabled && !reduceMotion) {
@@ -902,7 +1000,7 @@ function createControlPanel() {
           ],
           { duration: 1600, iterations: Infinity, easing: 'ease-in-out' }
         );
-        pulseAnim.playbackRate = panic ? 2.4 : 1;
+        pulseAnim.playbackRate = rate();
       }
     } else if (pulseAnim) {
       pulseAnim.cancel();
@@ -939,7 +1037,7 @@ function createControlPanel() {
     traceRaf = requestAnimationFrame(traceStep);
     if (t - lastStep < 45) return;
     lastStep = t;
-    if (!queue.length && t >= nextBeat) { queue = [...BEAT]; nextBeat = t + (panic ? 600 : 1400); }
+    if (!queue.length && t >= nextBeat) { queue = [...BEAT]; nextBeat = t + 1400 / rate(); }
     samples.shift();
     samples.push(queue.length ? queue.shift() : 0);
     drawTrace();
@@ -980,7 +1078,9 @@ function createControlPanel() {
   // Queue orbit: one bright tick circles the ring while IN QUEUE
   let orbit = null;
   let orbitI = 0;
-  signal.addEventListener('abort', () => clearInterval(orbit));
+  let wave = null;
+  let waveI = 0;
+  signal.addEventListener('abort', () => { clearInterval(orbit); clearInterval(wave); });
   function syncOrbit() {
     const on = currentStatus.text === 'IN QUEUE' && !reduceMotion;
     if (on && !orbit) {
@@ -994,9 +1094,26 @@ function createControlPanel() {
       orbit = null;
       ticks.forEach((t) => t.classList.remove('hot'));
     }
+
+    // STANDBY: a dim wave rolls around the ring every few seconds
+    const idle = currentStatus.text === 'STANDBY' && isBotEnabled && !reduceMotion;
+    if (idle && !wave) {
+      wave = setInterval(() => {
+        ticks.forEach((t) => t.classList.remove('wave'));
+        const i = waveI++ % 40;
+        if (i < TICKS) { ticks[i].classList.add('wave'); if (i) ticks[i - 1].classList.add('wave'); }
+      }, 120);
+    } else if (!idle && wave) {
+      clearInterval(wave);
+      wave = null;
+      ticks.forEach((t) => t.classList.remove('wave'));
+    }
   }
 
   function renderStatus(flash) {
+    if (currentStatus.text !== 'READY UP (MANUAL)') { manualSince = 0; slowReady = false; }
+    else if (!manualSince) manualSince = Date.now();
+    if (pulseAnim) pulseAnim.playbackRate = rate();
     const tone = currentTone();
     const label = PILL_LABELS[currentStatus.text] || currentStatus.text;
     hud.style.setProperty('--tone', tone);
@@ -1011,7 +1128,8 @@ function createControlPanel() {
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
       if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
-      if (currentStatus.text === 'READIED UP') sweep('#4ade80');
+      if (!/PAUSED|STANDBY/.test(currentStatus.text)) sweep(tone);
+      if (currentStatus.text === 'IN QUEUE' && !reduceMotion) ring.animate([{ transform: 'scale(1)' }, { transform: 'scale(.72)', offset: 0.35 }, { transform: 'scale(1.1)', offset: 0.7 }, { transform: 'scale(1)' }], { duration: 480, easing: 'ease-out' });
       wake(3000);
     }
     if (!traceRaf) drawTrace();
@@ -1029,6 +1147,7 @@ function createControlPanel() {
     if (pauseReason) { bannerText.innerText = pauseReason; banner.style.setProperty('--bt', pauseTone); }
     hud.classList.toggle('off', !isBotEnabled && !pauseReason);
     hud.classList.toggle('run', isBotEnabled);
+    syncOrb();
     syncPulse();
     syncTrace();
     renderStatus(false);
@@ -1052,6 +1171,15 @@ function createControlPanel() {
     [{ stroke: '#fff', strokeWidth: 4, filter: 'drop-shadow(0 0 4px #fff)' }, { stroke: 'rgba(255,255,255,.14)', strokeWidth: 2.6, filter: 'none' }],
     { duration: 450, delay, easing: 'ease-out' }
   );
+
+  // Ticks ripple outward when the pill opens
+  function inhale() {
+    ticks.forEach((t, i) => t.animate([
+      { strokeWidth: 2.6 },
+      { strokeWidth: 4.2, stroke: 'rgba(255,255,255,.7)', offset: 0.4 },
+      { strokeWidth: 2.6 }
+    ], { duration: 420, delay: i * 28, easing: 'ease-out' }));
+  }
 
   // One pass of light around the ring (boot-up, ready sweep, power-down)
   function sweep(color, reverse) {
@@ -1079,15 +1207,23 @@ function createControlPanel() {
     let text = null;
     let urgent = false;
     let lit = 0;
+    let frac = 1;
     if (joinDeadline !== null) {
       const ms = joinDeadline - Date.now();
       const secs = Math.max(0, Math.ceil(ms / 1000));
       text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
       urgent = secs <= 10;
       lit = Math.ceil(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * TICKS);
+      frac = Math.round(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * 20) / 20;
     }
-    setPanic(urgent);
-    const ringColor = urgent ? '#ef4444' : '#38bdf8';
+    const slow = manualSince > 0 && Date.now() - manualSince > 20000;
+    if (slow !== slowReady) { slowReady = slow; hud.style.setProperty('--tone', currentTone()); }
+    setPanic(urgent || slow);
+    // sky -> amber -> red as the join timeout drains
+    const ringColor = urgent ? '#ef4444'
+      : frac > 0.5 ? '#38bdf8'
+      : frac > 0.2 ? mixHex('#eab308', '#38bdf8', (frac - 0.2) / 0.3)
+      : mixHex('#ef4444', '#eab308', frac / 0.2);
     const ringKey = `${lit}|${ringColor}`;
     if (ringKey !== lastRingKey) {
       lastRingKey = ringKey;
@@ -1351,7 +1487,16 @@ function createControlPanel() {
     islandSync();
     wake(3000);
   }
-  hudApi = { renderStatus, renderTimer, refresh, shake, blip };
+  function sleep() {
+    if (settings.island) islandSync();
+    else if (autoOpened && !isBotEnabled) {
+      autoOpened = false;
+      isMinimized = true;
+      saveSettings({ minimized: true });
+      applyMinimized();
+    }
+  }
+  hudApi = { renderStatus, renderTimer, refresh, shake, blip, sleep };
 
   if (!reduceMotion) {
     const k = SIZE_SCALE[settings.size] || 1;
@@ -1444,7 +1589,7 @@ function runTick() {
   if (onMatch && !readyBtn) {
     if (isBotEnabled) {
       const phase = detectMatchPhase();
-      updateHUDStatus(phase, phase === 'MATCH FINISHED' ? '#22c55e' : '#38bdf8');
+      updateHUDStatus(phase, phase === 'MATCH FINISHED' ? '#22c55e' : '#a78bfa');
     }
     return;
   }
@@ -1477,7 +1622,7 @@ function runTick() {
       updateHUDStatus('READIED UP', '#22c55e');
       console.log('[AutoQueue] Clicked Ready Up once.');
     } else {
-      updateHUDStatus('WAITING ON PLAYERS', '#38bdf8');
+      updateHUDStatus('WAITING ON PLAYERS', '#2dd4bf');
     }
     return;
   }
@@ -1487,6 +1632,13 @@ function runTick() {
   if (queueArea.innerText.includes('Cancel Search')) {
     joinDeadline = null;
     updateHUDStatus('IN QUEUE', '#38bdf8');
+    return;
+  }
+
+  // Another tab owns Play clicking
+  if (!isOwner()) {
+    joinDeadline = null;
+    updateHUDStatus('ACTIVE ELSEWHERE', '#64748b');
     return;
   }
 
@@ -1530,6 +1682,12 @@ function queueTick() {
 
 function start() {
   createControlPanel();
+
+  // Tab owner: claim when this tab is focused on a page with a Play button; owner pings so others know it's alive
+  const claimIfPlayable = () => { if (!document.hidden && findPlayButton()) claimOwner(); };
+  window.addEventListener('focus', claimIfPlayable);
+  document.addEventListener('visibilitychange', claimIfPlayable);
+  setInterval(() => { if (owner.id === TAB_ID && owner.t) tabChannel.postMessage(owner); }, 2000);
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
