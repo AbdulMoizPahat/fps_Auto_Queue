@@ -1,21 +1,35 @@
 // --- Config ---
 const SIZE_SCALE = { S: 0.85, M: 1, L: 1.2 };
 const FADE_OPACITY = { off: 1, dim: 0.4, faint: 0.25 };
+const SKINS = ['glass', 'carbon', 'neon', 'liquid'];
 
 const DEFAULTS = {
   enabled: false,     // bot on/off, persisted across refreshes
-  joinTimeoutMin: 5,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
-  fadeLevel: 'dim',   // HUD opacity when idle: 'off' | 'dim' | 'faint'
-  autoReady: false,
+  joinTimeoutMin: 1,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
+  fadeLevel: 'off',   // HUD opacity when idle: 'off' | 'dim' | 'faint'
+  autoReady: true,
   delay: 350,
   size: 'S',
   minimized: false,
   hudSide: 'right',   // which bottom corner the HUD is docked to: 'left' | 'right'
   island: true,       // idle = small pill; opens on hover or when it needs you
-  skin: 'glass',      // HUD look: 'glass' | 'carbon' | 'neon'
+  skin: 'liquid',      // HUD look: 'glass' | 'carbon' | 'neon' | 'liquid'
+  layout: 'core',     // 'card' | 'core' (circular reactor dial)
 };
 
-const BASE_TRANSITION = 'opacity 0.3s ease, box-shadow 0.3s ease, width 0.4s cubic-bezier(.34,1.3,.64,1), filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s cubic-bezier(.34,1.56,.64,1), transform 0.35s cubic-bezier(.34,1.56,.64,1), border-radius 0.3s ease, backdrop-filter 0.3s ease';
+// Real damped springs as CSS linear() easing (falls back to a bezier where unsupported)
+function springCurve(c, w, n = 28) {
+  const pts = Array.from({ length: n + 1 }, (_, i) => {
+    const t = i / n;
+    return i === 0 ? 0 : i === n ? 1 : +(1 - Math.exp(-c * t) * Math.cos(w * t)).toFixed(3);
+  });
+  return `linear(${pts.join(', ')})`;
+}
+const HAS_LINEAR = typeof CSS !== 'undefined' && CSS.supports('animation-timing-function', 'linear(0, 1)');
+const SPRING = HAS_LINEAR ? springCurve(7, 10) : 'cubic-bezier(.34,1.56,.64,1)';
+const SPRING_SOFT = HAS_LINEAR ? springCurve(8, 8) : 'cubic-bezier(.34,1.3,.64,1)';
+
+const BASE_TRANSITION = `opacity 0.3s ease, box-shadow 0.3s ease, width 0.45s ${SPRING_SOFT}, filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, scale 0.15s ease, rotate 0.3s ${SPRING}, transform 0.35s ${SPRING}, border-radius 0.3s ease, backdrop-filter 0.3s ease`;
 const TICKS = 12;     // segments in the reactor ring (join-timeout countdown)
 
 // --- State ---
@@ -33,6 +47,7 @@ let pauseReason = null;   // why the bot auto-paused (shown in the banner)
 let pauseTone = '#ef4444'; // banner tint for the current pause reason
 let pauseAt = 0;          // when the bot last auto-paused
 let autoOpened = false;   // true if the auto-pause expanded a minimized HUD
+let pipWin = null;        // Document Picture-in-Picture window while the HUD is popped out
 
 let currentStatus = { text: 'PAUSED', color: '#ef4444' };
 
@@ -43,6 +58,7 @@ let islandAwake = false;  // island mode: true while the HUD is open (hover, set
 
 // True when the HUD should show as the small pill
 function collapsed() {
+  if (pipWin) return false;
   return settings.island ? !islandAwake : isMinimized;
 }
 
@@ -64,6 +80,22 @@ const PAUSE_TONES = {
   'BANNED (PAUSED)': '#ef4444',
   'LEFT QUEUE (PAUSED)': '#f59e0b',
   'JOIN TIMEOUT (PAUSED)': '#fb923c'
+};
+
+// Plain-English second line under the status (open card only)
+const SUBS = {
+  'PAUSED': 'Press START or Alt+Q',
+  'STANDBY': 'Waiting for the Play button',
+  'JOINING QUEUE...': () => `Clicking Play every ${clickIntervalMs}ms`,
+  'IN QUEUE': () => (isAutoReadyEnabled ? 'Searching · auto-ready is on' : 'Searching · you press Ready'),
+  'READY UP (MANUAL)': 'Click Ready Up yourself',
+  'READIED UP': 'Ready clicked for you',
+  'WAITING ON PLAYERS': 'Waiting for the others',
+  'ACTIVE ELSEWHERE': 'Another tab is clicking Play',
+  'MATCH FINISHED': 'This match is over',
+  'BANNED (PAUSED)': 'The site says you are banned',
+  'LEFT QUEUE (PAUSED)': 'You left the queue',
+  'JOIN TIMEOUT (PAUSED)': 'Could not get in in time'
 };
 
 // Status icon: spinner while busy, tick when done, none otherwise (the ring dot already pulses)
@@ -112,12 +144,12 @@ const HUD_CSS = `
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
-  transition:transform .35s cubic-bezier(.34,1.8,.5,1),translate .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
+  transition:transform .35s ${SPRING},translate .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
 button:active{transform:scale(.94);transition-duration:.08s}
 button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:11px}
 
-.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:12px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
+.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:12px;--open:1;position:fixed;z-index:9999999;width:250px;overflow:hidden;
   background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px) saturate(1.5);
   border:1px solid rgba(255,255,255,.1);border-radius:var(--r);
   box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) 12px 32px rgba(0,0,0,.6);
@@ -152,19 +184,34 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 /* header: ring + status + (minimized extras) + gear + minimize */
 .hdr{display:flex;align-items:center;gap:6px;padding:6px 10px 6px 12px;cursor:grab;
   background-color:color-mix(in srgb,var(--tone) 9%,rgba(255,255,255,.04));border-bottom:1px solid rgba(255,255,255,.08);
-  transition:border-color .28s ease,background-color .3s ease}
+  transition:border-color .28s ease,background-color .3s ease,padding .28s ease}
 .min .hdr{border-bottom-color:transparent}
-.ring{display:flex;flex-shrink:0;width:28px;height:28px}
+.ring{position:relative;display:flex;flex-shrink:0;width:28px;height:28px;transition:width .35s ${SPRING_SOFT},height .35s ${SPRING_SOFT}}
 .ring svg{width:100%;height:100%;overflow:visible}
 .tick{stroke:rgba(255,255,255,.14);stroke-width:2.6;stroke-linecap:round;transition:stroke .25s ease,filter .25s ease}
 .tick.lit{filter:drop-shadow(0 0 3px var(--rc,#38bdf8))}
 .halo{fill:none;stroke:var(--tone);stroke-width:1;opacity:.3;transition:stroke .3s ease}
-.dot{fill:var(--tone);filter:drop-shadow(0 0 4px var(--tone));transform-box:fill-box;transform-origin:center;transition:fill .3s ease,filter .3s ease}
 .ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
+
+/* sentinel eye: closed while paused, opens when the bot runs, pupil follows the cursor */
+.lid{transform-box:fill-box;transform-origin:center;transform:scaleY(var(--open));transition:transform .45s ${SPRING_SOFT}}
+.blink{transform-box:fill-box;transform-origin:center}
+.sclera{fill:rgba(255,255,255,.07);stroke:var(--tone);stroke-width:1.3;vector-effect:non-scaling-stroke;transition:stroke .3s ease}
+.pgroup{transition:transform .14s ease-out}
+.pupil{fill:var(--tone);transform-box:fill-box;transform-origin:center;transition:fill .3s ease,opacity .25s ease}
+.hud[data-mood=sleep]{--open:.1}
+.hud[data-mood=sleep] .pupil{opacity:0}
+.hud[data-mood=focus]{--open:.55}
+.hud[data-mood=alert]{--open:1.3}
+
 .status{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
 .min .status{flex:0 0 auto}
+.txt{min-width:0;display:flex;flex-direction:column;justify-content:center}
 .stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font:800 11px ui-monospace,SFMono-Regular,Menlo,monospace;text-transform:uppercase;letter-spacing:.12em;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
+.ssub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px;
+  font:600 9px/1.2 Inter,-apple-system,system-ui,sans-serif;letter-spacing:.2px;color:#94a3b8}
+.min .ssub{display:none}
 .hud.run .stext{text-shadow:0 0 8px color-mix(in srgb,var(--tone) 60%,transparent)}
 .hx{display:none}
 .min .hx{display:inline-block}
@@ -175,7 +222,6 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.3)}
 .ibtn:active,.chip:active,.resume:active,.reset:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.45)}
-.ibtn:hover,.ibtn.on{background:rgba(56,189,248,.25);border-color:#38bdf8;color:#38bdf8}
 .ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}
 .gear.on svg{transform:rotate(90deg)}
 .min .gear{display:none}
@@ -194,7 +240,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .row{display:flex;align-items:stretch;gap:6px}
 .go{--glow:rgba(34,197,94,.5);--bevel:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -2px 0 rgba(0,0,0,.25);position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
   background:#16a34a;border-radius:8px;box-shadow:var(--bevel);
-  transition:transform .35s cubic-bezier(.34,1.8,.5,1),filter .15s ease,box-shadow .2s ease,translate .15s ease}
+  transition:transform .35s ${SPRING},filter .15s ease,box-shadow .2s ease,translate .15s ease}
 .go.stop{--glow:rgba(239,68,68,.55);background:linear-gradient(110deg,#dc2626 35%,#f87171 50%,#dc2626 65%) 0 0/250% 100%;animation:aq-shimmer 2.4s linear infinite}
 @keyframes aq-shimmer{from{background-position:0% 0}to{background-position:100% 0}}
 .go:hover{filter:brightness(1.12);box-shadow:var(--bevel),0 0 12px var(--glow)}
@@ -218,12 +264,12 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25);
   color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
 
-/* settings panel */
+/* settings panel: control-center tiles */
 .panel{display:flex;flex-direction:column;gap:8px;overflow:hidden;
   max-height:0;opacity:0;visibility:hidden;padding-top:0;margin-top:-10px;
   border-top:0 solid rgba(255,255,255,.08);
   transition:max-height .25s ease,opacity .2s ease,padding .25s ease,margin .25s ease,border-width .25s ease,visibility .25s}
-.panel.open{max-height:320px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
+.panel.open{max-height:340px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
 .panel.open>*{animation:aq-in .25s ease backwards}
 .panel.open>:nth-child(2){animation-delay:.04s}
 .panel.open>:nth-child(3){animation-delay:.08s}
@@ -231,8 +277,11 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .panel.open>:nth-child(5){animation-delay:.16s}
 .panel.open>:nth-child(6){animation-delay:.2s}
 .panel.open>:nth-child(7){animation-delay:.24s}
+.panel.open>:nth-child(8){animation-delay:.28s}
 @keyframes aq-in{from{opacity:0;transform:translateY(-4px)}}
-.srow{display:flex;align-items:center;gap:8px}
+.srow{display:flex;align-items:center;gap:8px;margin:0 -4px;padding:0 4px;border-radius:6px;transition:background-color .15s ease}
+.srow:hover{background:rgba(255,255,255,.04)}
+.srow:hover .slabel{color:#fff}
 .slabel{flex-shrink:0;width:52px;font-size:10px;font-weight:800;letter-spacing:.5px;color:#cbd5e1}
 .seg{position:relative;flex:1;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;
   background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.08);border-radius:8px}
@@ -240,18 +289,22 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .seg button:hover{color:#fff}
 .seg button.on{color:#fff;font-weight:800}
 .thumb{position:absolute;top:2px;bottom:2px;left:0;width:0;border-radius:6px;pointer-events:none;
-  background:rgba(56,189,248,.22);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(56,189,248,.5);
-  transition:transform .2s ease,width .2s ease}
-.reset{width:100%;padding:6px 0;font-size:11px;font-weight:800;letter-spacing:.5px;color:#cbd5e1;
+  background:color-mix(in srgb,var(--ac) 22%,transparent);
+  box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px color-mix(in srgb,var(--ac) 50%,transparent);
+  transition:transform .2s ease,width .2s ease,background-color .2s ease,box-shadow .2s ease}
+.risky .thumb{background:rgba(245,158,11,.25);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(245,158,11,.6)}
+.acts{display:flex;gap:6px}
+.reset{flex:1;padding:6px 0;font-size:11px;font-weight:800;letter-spacing:.5px;color:#cbd5e1;
   border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);border-radius:6px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.3)}
 .reset:hover{border-color:#ef4444;color:#ef4444}
+.reset.pop:hover{border-color:var(--ac);color:var(--ac)}
 
 .tip{position:fixed;left:0;top:0;z-index:10000000;max-width:220px;padding:5px 8px;border-radius:6px;
   background:#0b1220;border:1px solid rgba(255,255,255,.15);box-shadow:0 4px 14px rgba(0,0,0,.6);
   color:#e2e8f0;font:600 11px/1.35 Inter,-apple-system,system-ui,sans-serif;
   pointer-events:none;opacity:0;visibility:hidden;transform:scale(.88);transform-origin:var(--ax,50%) 100%;
-  transition:opacity .12s ease,transform .18s cubic-bezier(.34,1.56,.64,1)}
+  transition:opacity .12s ease,transform .22s ${SPRING}}
 .tip.below{transform-origin:var(--ax,50%) 0}
 .tip.show{opacity:1;visibility:visible;transform:none}
 .tip::after{content:'';position:absolute;left:var(--ax,50%);width:8px;height:8px;background:#0b1220;border:1px solid rgba(255,255,255,.15);transform:translateX(-50%) rotate(45deg)}
@@ -266,6 +319,19 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   border-color:color-mix(in srgb,var(--tone) 70%,transparent);
   box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 16px color-mix(in srgb,var(--tone) 40%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
 .hud[data-skin=neon].drag{box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 35%,transparent),0 0 28px color-mix(in srgb,var(--tone) 55%,transparent),inset 0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
+/* liquid: near-clear glass, bright specular rim, inner refraction shading */
+.hud[data-skin=liquid]{--r:18px;--ac:#7dd3fc;
+  background:linear-gradient(135deg,rgba(255,255,255,.16),rgba(255,255,255,.03) 42%,rgba(255,255,255,.07)),rgba(40,52,72,.26);
+  backdrop-filter:blur(20px) saturate(1.9) brightness(1.1);border-color:rgba(255,255,255,.3);
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.7),inset 0 -1px 1px rgba(255,255,255,.2),inset 1px 0 1px rgba(255,255,255,.28),inset -1px 0 1px rgba(255,255,255,.14),
+    inset 0 14px 26px -14px rgba(255,255,255,.34),inset 0 -16px 24px -16px rgba(0,0,0,.4),0 2px 6px rgba(0,0,0,.25),var(--sx,0px) 14px 36px rgba(0,0,0,.4)}
+.hud[data-skin=liquid]::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;mix-blend-mode:screen;opacity:.55;
+  background:radial-gradient(130% 70% at 18% -12%,rgba(255,255,255,.4),transparent 55%)}
+.hud[data-skin=liquid] .hdr{background-color:transparent;border-bottom-color:rgba(255,255,255,.14)}
+.hud[data-skin=liquid] .stext{font-weight:900;letter-spacing:.1em;text-shadow:0 1px 3px rgba(0,0,0,.55)}
+.hud[data-skin=liquid] .ssub{color:#cbd5e1;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.hud[data-skin=liquid] .tick{stroke:rgba(255,255,255,.3)}
+.hud[data-skin=liquid] .ibtn,.hud[data-skin=liquid] .chip{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.3);box-shadow:inset 0 1px 1px rgba(255,255,255,.5),inset 0 -1px 1px rgba(0,0,0,.18)}
 
 .inner{width:100%}
 
@@ -282,27 +348,18 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 /* round 4 */
 .tick.hot{stroke:var(--tone);filter:drop-shadow(0 0 3px var(--tone))}
 .tick.wave{stroke:color-mix(in srgb,var(--tone) 50%,transparent)}
-.dot{stroke:var(--tone);stroke-width:0;transition:fill .3s ease,filter .3s ease,stroke-width .3s ease}
-.hud:not(.run) .dot{fill:transparent;stroke-width:1.6;filter:none}
 .gear:not(.on):hover svg{transform:rotate(30deg)}
 .banner{color:var(--bt,#fca5a5);border-left:2px solid var(--bt,#ef4444);padding-left:8px}
-.hud{--ac:#38bdf8}
+.hud:not([data-skin=liquid]){--ac:#38bdf8}
 .hud[data-skin=carbon]{--ac:#fbbf24}
 .hud[data-skin=neon]{--ac:var(--tone)}
 .ibtn:hover,.ibtn.on{background:color-mix(in srgb,var(--ac) 25%,transparent);border-color:var(--ac);color:var(--ac)}
-.thumb{background:color-mix(in srgb,var(--ac) 22%,transparent);
-  box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px color-mix(in srgb,var(--ac) 50%,transparent);
-  transition:transform .2s ease,width .2s ease,background-color .2s ease,box-shadow .2s ease}
-.risky .thumb{background:rgba(245,158,11,.25);box-shadow:0 1px 4px rgba(0,0,0,.4),inset 0 0 0 1px rgba(245,158,11,.6)}
 .hud.min:not([data-skin=carbon]){--r:22px}
 
 /* round 5 */
 .halo{transform-box:fill-box;transform-origin:center;transition:stroke .3s ease,opacity .3s ease,transform .3s ease}
 .hud:hover .halo{opacity:.7;transform:scale(1.25)}
 .trace{filter:drop-shadow(0 0 3px var(--tone))}
-.srow{margin:0 -4px;padding:0 4px;border-radius:6px;transition:background-color .15s ease}
-.srow:hover{background:rgba(255,255,255,.04)}
-.srow:hover .slabel{color:#fff}
 .hud[data-skin=carbon] .stext{font-weight:900;letter-spacing:.06em}
 .hud[data-skin=neon] .stext{letter-spacing:.2em;text-shadow:0 0 8px color-mix(in srgb,var(--tone) 70%,transparent)}
 .hud[data-skin=carbon] .tick{stroke-linecap:butt}
@@ -319,6 +376,53 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.orb:not([data-skin=neon]){animation:aq-float 3.4s ease-in-out infinite}
 .hud.orb[data-skin=neon]{animation:aq-bob 3.4s ease-in-out infinite}
 .hud.orb.drag{animation:none}
+
+/* round 7: core layout (the ring is the whole HUD; tap it to start/stop) */
+.hud[data-layout=core]{--r:28px;width:250px}
+.hud[data-layout=core]::before{display:none}
+.hud[data-layout=core] .hdr{position:relative;flex-direction:column;justify-content:center;gap:4px;padding:30px 10px 12px;background:none;border-bottom-color:transparent}
+.hud[data-layout=core].min .hdr{padding:10px 10px 14px}
+.hud[data-layout=core].min:not([data-skin=carbon]){--r:30px}
+.meta{display:contents}
+.hud[data-layout=core].min .meta{display:flex;align-items:center;justify-content:center;gap:6px}
+.hud.orb .meta{display:none}
+.hud[data-layout=core].min .meta .hx{position:static;left:auto;top:auto;transform:none;min-width:0;padding:0;border:0;background:none;font-size:9px;letter-spacing:.14em;font-weight:800}
+.hud[data-layout=core].min .meta .tag:not([hidden])+.hx::before{content:'·';margin-right:6px;color:#94a3b8;opacity:.6}
+.hud[data-layout=core] .ring{width:88px;height:88px;cursor:pointer}
+.hud[data-layout=core] .sclera{stroke-width:2.2}
+.hud[data-layout=core] .status{flex:none;width:100%;justify-content:center;text-align:center}
+.hud[data-layout=core] .txt{align-items:center;max-width:100%}
+.hud[data-layout=core]:not(.min) .hx{display:inline-block;position:absolute;top:11px}
+.hud[data-layout=core] .hx.tag{left:12px}
+.hud[data-layout=core] .hx.num{left:50%;min-width:0;transform:translateX(-50%);text-align:center}
+.hud[data-layout=core] .gear{position:absolute;top:6px;right:8px}
+.hud[data-layout=core] .mbtn{position:absolute;top:6px;right:38px}
+.hud[data-layout=core] .row{justify-content:center}
+.hud[data-layout=core] .row .go,.hud[data-layout=core] .row .timer{display:none}
+.hud[data-layout=core] .row .chip{padding:6px 14px}
+.hud[data-layout=core].orb .hdr{padding:10px}
+.hud[data-layout=core].orb{--r:999px}
+.hud[data-layout=core].run.min{animation:none}
+
+/* gyroscope: two thin rings precess inside the core while IN QUEUE (core only; replaces the orbit tick there) */
+.gyro{display:none;position:absolute;inset:25%;perspective:140px;pointer-events:none}
+.hud[data-layout=core].inq .gyro{display:block}
+.gyro i{position:absolute;inset:0;border:1px solid var(--tone);border-radius:50%;opacity:.5}
+.gyro i:nth-child(1){animation:aq-g1 4s linear infinite}
+.gyro i:nth-child(2){animation:aq-g2 5.5s linear infinite}
+@keyframes aq-g1{from{transform:rotateZ(0deg) rotateY(72deg)}to{transform:rotateZ(360deg) rotateY(72deg)}}
+@keyframes aq-g2{from{transform:rotateZ(60deg) rotateX(72deg)}to{transform:rotateZ(-300deg) rotateX(72deg)}}
+
+/* pop-out: HUD fills the Picture-in-Picture window */
+.hud.pip{position:fixed!important;inset:0!important;width:auto!important;height:auto!important;transform:none!important;scale:none!important;rotate:none!important;
+  --r:0px!important;border-radius:0!important;box-shadow:none!important;opacity:1!important;animation:none!important}
+.hud.pip .gear,.hud.pip .mbtn,.hud.pip .edge{display:none}
+.hud.pip .hdr{cursor:default}
+
+/* native squircle corners (Chromium 139+) on the small controls; the big glass panel stays a plain rounded rect (faster to paint) */
+@supports (corner-shape:squircle){
+  .go,.chip,.ibtn,.reset,.seg,.resume{corner-shape:squircle}
+}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
@@ -354,7 +458,8 @@ function loadSettings(callback) {
       if (FADE_OPACITY[settings.fadeLevel] === undefined) settings.fadeLevel = 'dim';
       if (settings.hudSide !== 'left' && settings.hudSide !== 'right') settings.hudSide = 'left';
       settings.island = settings.island !== false;
-      if (!['glass', 'carbon', 'neon'].includes(settings.skin)) settings.skin = 'glass';
+      if (!SKINS.includes(settings.skin)) settings.skin = 'glass';
+      if (settings.layout !== 'core') settings.layout = 'card';
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
       isMinimized = settings.minimized;
@@ -408,10 +513,11 @@ function mixHex(a, b, t) {
   return '#' + [0, 1, 2].map((i) => Math.round(n(a, i) * (1 - t) + n(b, i) * t).toString(16).padStart(2, '0')).join('');
 }
 
-// Neon runs brighter, carbon runs muted
+// Neon runs brighter, carbon runs muted, liquid runs a touch lighter
 function skinTone(c) {
   if (!/^#[0-9a-f]{6}$/i.test(c)) return c;
   if (settings.skin === 'neon') return mixHex(c, '#ffffff', 0.22);
+  if (settings.skin === 'liquid') return mixHex(c, '#ffffff', 0.12);
   if (settings.skin === 'carbon') return mixHex(c, '#8a8a8a', 0.25);
   return c;
 }
@@ -461,7 +567,7 @@ function updateHUDStatus(text, color) {
 
 // --- Floating HUD UI ---
 function createControlPanel() {
-  if (!document.body || document.getElementById('aq-host')) return;
+  if (!document.body || document.getElementById('aq-host') || pipWin) return;
 
   // Clean up listeners from a previous HUD instance
   if (hudAbort) hudAbort.abort();
@@ -500,6 +606,13 @@ function createControlPanel() {
     fitWidth();
   }
 
+  function applyLayout() {
+    hud.dataset.layout = settings.layout;
+    ring.dataset.tip = settings.layout === 'core' ? 'Tap to start / stop (Alt+Q)' : 'Bot state · double-click to start/stop';
+    syncOrbit();
+    fitWidth();
+  }
+
   function applySize() {
     hud.style.transform = `scale(${SIZE_SCALE[settings.size] || 1})`;
   }
@@ -533,8 +646,7 @@ function createControlPanel() {
     const targetLeft = side === 'left' ? DOCK_PAD.left : window.innerWidth - hud.offsetWidth * k - DOCK_PAD.right;
     const targetTop = window.innerHeight - hud.offsetHeight * k - DOCK_PAD.bottom;
 
-    const spring = 'cubic-bezier(.34, 1.56, .64, 1)';
-    hud.style.transition = `${BASE_TRANSITION}, left 0.35s ${spring}, top 0.35s ${spring}`;
+    hud.style.transition = `${BASE_TRANSITION}, left 0.4s ${SPRING}, top 0.4s ${SPRING}`;
     css(hud, { left: `${targetLeft}px`, top: `${targetTop}px`, right: 'auto', bottom: 'auto' });
     saveSettings({ hudSide: side });
 
@@ -545,7 +657,7 @@ function createControlPanel() {
         applyAnchor(settings.hudSide);
         if (!reduceMotion) hud.animate([{ scale: '1.07 0.88' }, { scale: '0.97 1.04', offset: 0.5 }, { scale: '1 1' }], { duration: 420, easing: 'ease-out' });
       }
-    }, 380);
+    }, 420);
   }
 
   // --- Idle fade ---
@@ -584,9 +696,10 @@ function createControlPanel() {
     warm = true;
     css(tipEl, { left: '0px', top: '0px' });
     tipEl.textContent = t.dataset.tip;
+    const vw = (host.ownerDocument.defaultView || window).innerWidth; // the PiP window has its own width
     const r = t.getBoundingClientRect();
     const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
-    const left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), window.innerWidth - tw - 8);
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), Math.max(8, vw - tw - 8));
     const above = r.top - th - 8 >= 8;
     const top = above ? r.top - th - 8 : r.bottom + 8;
     tipEl.classList.toggle('below', !above);
@@ -679,8 +792,9 @@ function createControlPanel() {
   }
 
   function pillWidth() {
+    if (settings.layout === 'core') return 110; // ring 88 + padding 20 + border 2 = a perfect circle when paused
     if (hud.classList.contains('orb')) return 42; // ring 28 + padding 12 + border 2 = a perfect circle
-    const kids = [...header.children].filter((c) => c.offsetWidth > 0);
+    const kids = [...header.children].flatMap((c) => (c.classList.contains('meta') ? [...c.children] : [c])).filter((c) => c.offsetWidth > 0);
     const w = kids.reduce((sum, c) => sum + c.offsetWidth, 0) + (kids.length - 1) * 6 + 24;
     return Math.max(110, Math.ceil(w));
   }
@@ -703,17 +817,34 @@ function createControlPanel() {
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
   const ring = h('span', 'ring', { tip: 'Bot state · double-click to start/stop' });
-  ring.addEventListener('dblclick', (e) => { e.stopPropagation(); toggleBot(); });
+  ring.addEventListener('click', (e) => {
+    if (settings.layout !== 'core') return;
+    e.stopPropagation();
+    toggleBot();
+  });
+  ring.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    if (settings.layout !== 'core') toggleBot();
+  });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
-  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="halo" cx="14" cy="14" r="6.5"/><circle class="ping" cx="14" cy="14" r="4"/><circle class="dot" cx="14" cy="14" r="4"/></svg>`;
+  const EYE = 'M8.5 14Q14 8.6 19.5 14Q14 19.4 8.5 14Z';
+  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<clipPath id="aqeye"><path d="${EYE}"/></clipPath><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="blink"><path class="sclera" d="${EYE}"/><g clip-path="url(#aqeye)"><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="2.7"/></g></g></g></g></svg>`;
+  const gyro = h('span', 'gyro');
+  gyro.innerHTML = '<i></i><i></i>';
+  ring.append(gyro);
   const ticks = [...ring.querySelectorAll('.tick')];
-  const pulseDot = ring.querySelector('.dot');
+  const pulseDot = ring.querySelector('.pupil');
+  const pupilGroup = ring.querySelector('.pgroup');
+  const blinkEl = ring.querySelector('.blink');
   const ringPing = ring.querySelector('.ping');
 
   const statusWrap = h('div', 'status');
   const statusIcon = makeStatusIcon(12);
+  const txt = h('div', 'txt');
   const statusText = h('span', 'stext');
-  statusWrap.append(statusIcon.el, statusText);
+  const statusSub = h('span', 'ssub');
+  txt.append(statusText, statusSub);
+  statusWrap.append(statusIcon.el, txt);
 
   // Right-click the collapsed pill (or orb) to start/stop
   header.addEventListener('contextmenu', (e) => {
@@ -729,7 +860,33 @@ function createControlPanel() {
   setIcon(gear, 'gear');
   const min = h('button', 'ibtn mbtn');
 
-  header.append(ring, statusWrap, arTag, hdrTimer, gear, min);
+  const meta = h('div', 'meta');
+  meta.append(arTag, hdrTimer);
+  header.append(ring, statusWrap, meta, gear, min);
+
+  // --- Sentinel eye: pupil follows the cursor, blinks now and then ---
+  let eyeAt = 0, eyeRect = null, eyeRectAt = 0;
+  window.addEventListener('pointermove', (e) => {
+    if (reduceMotion || !isBotEnabled || e.timeStamp - eyeAt < 40) return;
+    eyeAt = e.timeStamp;
+    if (!eyeRect || e.timeStamp - eyeRectAt > 400) { eyeRect = ring.getBoundingClientRect(); eyeRectAt = e.timeStamp; }
+    const r = eyeRect;
+    const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    const d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 160);
+    pupilGroup.style.transform = `translate(${((dx / d) * 2.4 * k).toFixed(2)}px, ${((dy / d) * 1.1 * k).toFixed(2)}px)`;
+  }, { signal });
+
+  let blinkTimer = null;
+  function scheduleBlink() {
+    blinkTimer = setTimeout(() => {
+      if (isBotEnabled && !reduceMotion && !document.hidden) {
+        blinkEl.animate([{ transform: 'scaleY(1)' }, { transform: 'scaleY(.08)', offset: 0.45 }, { transform: 'scaleY(1)' }], { duration: 170, easing: 'ease-in-out' });
+      }
+      scheduleBlink();
+    }, 2500 + Math.random() * 3500);
+  }
+  scheduleBlink();
+  signal.addEventListener('abort', () => clearTimeout(blinkTimer));
 
   // --- Dragging (starts after a 4px dead-zone so clicks never nudge the HUD) ---
   let moved = false;
@@ -738,7 +895,7 @@ function createControlPanel() {
   let pending = null;
 
   header.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || e.target.closest('button')) return;
+    if (e.button !== 0 || e.target.closest('button') || pipWin) return;
     pending = { x: e.clientX, y: e.clientY };
   });
 
@@ -817,13 +974,14 @@ function createControlPanel() {
   }, { signal });
 
   // --- Hotkey: Alt+Q ---
-  window.addEventListener('keydown', (e) => {
+  function hotkey(e) {
     if (e.repeat) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyQ') {
       e.preventDefault();
       toggleBot();
     }
-  }, { signal });
+  }
+  window.addEventListener('keydown', hotkey, { signal });
 
   // --- Body ---
   const body = h('div', 'body');
@@ -866,7 +1024,7 @@ function createControlPanel() {
   function unfold() {
     [gear, ...body.children].forEach((el, i) => el.animate(
       [{ opacity: 0, transform: 'translateY(-8px) scale(.96)' }, { opacity: 1, transform: 'none' }],
-      { duration: 320, delay: i * 55, easing: 'cubic-bezier(.34,1.56,.64,1)', fill: 'backwards' }
+      { duration: 380, delay: i * 55, easing: SPRING, fill: 'backwards' }
     ));
   }
 
@@ -895,7 +1053,7 @@ function createControlPanel() {
   }
   function islandSync() {
     clearTimeout(islandTimer);
-    if (!settings.island) return;
+    if (!settings.island || pipWin) return;
     const hold = hovering || near || isDragging || settingsOpen || needsAttention() || hud.matches(':has(:focus-visible)');
     if (hold === islandAwake) return;
     islandTimer = setTimeout(() => { islandAwake = hold; applyMinimized(); }, hold ? 90 : 1500);
@@ -995,7 +1153,7 @@ function createControlPanel() {
         pulseAnim = pulseDot.animate(
           [
             { transform: 'scale(1)', opacity: 1 },
-            { transform: 'scale(1.4)', opacity: 0.55 },
+            { transform: 'scale(1.25)', opacity: 0.7 },
             { transform: 'scale(1)', opacity: 1 }
           ],
           { duration: 1600, iterations: Infinity, easing: 'ease-in-out' }
@@ -1082,7 +1240,7 @@ function createControlPanel() {
   let waveI = 0;
   signal.addEventListener('abort', () => { clearInterval(orbit); clearInterval(wave); });
   function syncOrbit() {
-    const on = currentStatus.text === 'IN QUEUE' && !reduceMotion;
+    const on = currentStatus.text === 'IN QUEUE' && !reduceMotion && settings.layout !== 'core';
     if (on && !orbit) {
       orbit = setInterval(() => {
         ticks[orbitI % TICKS].classList.remove('hot');
@@ -1110,6 +1268,13 @@ function createControlPanel() {
     }
   }
 
+  // Plain-English second line under the status
+  function renderSub() {
+    let s = SUBS[currentStatus.text];
+    if (typeof s === 'function') s = s();
+    statusSub.textContent = s || 'Match in progress';
+  }
+
   function renderStatus(flash) {
     if (currentStatus.text !== 'READY UP (MANUAL)') { manualSince = 0; slowReady = false; }
     else if (!manualSince) manualSince = Date.now();
@@ -1118,8 +1283,11 @@ function createControlPanel() {
     const label = PILL_LABELS[currentStatus.text] || currentStatus.text;
     hud.style.setProperty('--tone', tone);
     hud.classList.toggle('busy', /JOINING|IN QUEUE/.test(currentStatus.text));
+    hud.classList.toggle('inq', currentStatus.text === 'IN QUEUE');
+    hud.dataset.mood = !isBotEnabled ? 'sleep' : /JOINING/.test(currentStatus.text) ? 'focus' : /READY UP|READIED/.test(currentStatus.text) ? 'alert' : 'idle';
     syncOrbit();
     statusText.innerText = label;
+    renderSub();
     statusWrap.dataset.tip = currentStatus.text;
     const glyph = statusGlyph(currentStatus.text);
     statusIcon.set(glyph === 'pulse' ? '' : glyph, tone);
@@ -1160,6 +1328,7 @@ function createControlPanel() {
     readyChip.dataset.tip = isAutoReadyEnabled
       ? 'Auto-Ready is ON: the bot clicks Ready Up for you the moment it appears. Click to turn off.'
       : 'Auto-Ready is OFF: you click Ready Up yourself when a match is found. Click to turn on.';
+    renderSub();
     fitWidth();
   }
 
@@ -1250,14 +1419,14 @@ function createControlPanel() {
     hdrTimer.style.color = text ? hot : '#38bdf8';
   }
 
-  // --- Settings panel ---
+  // --- Settings panel: classic segmented rows (sliding thumb) ---
   function makeRow(label, tip, items, onPick, def) {
     const r = h('div', 'srow', { tip: `${tip} (double-click to reset)` });
     r.appendChild(h('span', 'slabel', { innerText: label }));
     const bar = h('div', 'seg');
     const thumb = h('span', 'thumb');
     bar.appendChild(thumb);
-    const buttons = items.map(({ label: text, value, tip: t }) => {
+    const buttons = items.map(({ text, value, tip: t }) => {
       const b = h('button', '', { innerText: text });
       if (t) b.dataset.tip = t;
       b.addEventListener('click', (e) => {
@@ -1283,27 +1452,32 @@ function createControlPanel() {
     }, { passive: false });
 
     r.appendChild(bar);
-    return {
-      row: r,
-      setActive(active) {
-        buttons.forEach(({ b, value }) => {
-          const on = value === active;
-          b.classList.toggle('on', on);
-          if (on) {
-            thumb.style.width = `${b.offsetWidth}px`;
-            thumb.style.transform = `translateX(${b.offsetLeft}px)`;
-          }
-        });
-      }
+    let current;
+    const setActive = (active) => {
+      current = active;
+      buttons.forEach(({ b, value }) => {
+        const on = value === active;
+        b.classList.toggle('on', on);
+        if (on) {
+          thumb.style.width = `${b.offsetWidth}px`;
+          thumb.style.transform = `translateX(${b.offsetLeft}px)`;
+        }
+      });
     };
+    return { row: r, setActive, refit: () => setActive(current) };
+  }
+
+  function makeAction(label, tip, cls, onClick) {
+    const el = h('button', `reset ${cls}`, { innerText: label, tip });
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return { row: el };
   }
 
   const sizeSeg = makeRow('SIZE', 'HUD size',
-    [
-      { label: 'S', value: 'S', tip: 'Small' },
-      { label: 'M', value: 'M', tip: 'Medium' },
-      { label: 'L', value: 'L', tip: 'Large' }
-    ],
+    [{ value: 'S', text: 'S', tip: 'Small' }, { value: 'M', text: 'M', tip: 'Medium' }, { value: 'L', text: 'L', tip: 'Large' }],
     (v) => {
       saveSettings({ size: v });
       applySize();
@@ -1313,18 +1487,13 @@ function createControlPanel() {
   );
 
   const speedSeg = makeRow('SPEED', 'Minimum delay between Play clicks. Lower = faster.',
-    [250, 350, 500].map((ms) => ({ label: `${ms}ms`, value: ms, tip: `Wait ${ms}ms between Play clicks` })),
+    [250, 350, 500].map((ms) => ({ value: ms, text: `${ms}ms`, tip: `Wait ${ms}ms between Play clicks` })),
     (ms) => updateActiveSpeed(ms),
     DEFAULTS.delay
   );
 
   const timeoutSeg = makeRow('TIMEOUT', 'Stop the bot if it cannot get into the queue in this time',
-    [
-      { label: '1m', value: 1 },
-      { label: '2m', value: 2 },
-      { label: '5m', value: 5 },
-      { label: 'Off', value: 0 }
-    ],
+    [{ value: 1, text: '1m' }, { value: 2, text: '2m' }, { value: 5, text: '5m' }, { value: 0, text: 'Off' }],
     (v) => {
       saveSettings({ joinTimeoutMin: v });
       joinDeadline = null;
@@ -1338,11 +1507,7 @@ function createControlPanel() {
   };
 
   const fadeSeg = makeRow('FADE', 'How much the HUD dims when idle',
-    [
-      { label: 'Off', value: 'off', tip: 'Never dim' },
-      { label: 'Dim', value: 'dim', tip: 'Dim to 40%' },
-      { label: 'Faint', value: 'faint', tip: 'Dim to 25%' }
-    ],
+    [{ value: 'off', text: 'Off', tip: 'Never dim' }, { value: 'dim', text: 'Dim', tip: 'Dim to 40%' }, { value: 'faint', text: 'Faint', tip: 'Dim to 25%' }],
     (v) => {
       saveSettings({ fadeLevel: v });
       fadeSeg.setActive(v);
@@ -1352,7 +1517,7 @@ function createControlPanel() {
   );
 
   const islandSeg = makeRow('ISLAND', 'Idle pill that opens on hover or when it needs you',
-    [{ label: 'On', value: true }, { label: 'Off', value: false }],
+    [{ value: true, text: 'On' }, { value: false, text: 'Off' }],
     (v) => {
       saveSettings({ island: v });
       islandAwake = true;
@@ -1386,13 +1551,8 @@ function createControlPanel() {
   }
 
   const skinSeg = makeRow('SKIN', 'HUD look',
-    [
-      { label: 'Glass', value: 'glass', tip: 'Frosted glass' },
-      { label: 'Carbon', value: 'carbon', tip: 'Solid carbon weave, sharp corners' },
-      { label: 'Neon', value: 'neon', tip: 'Clear body, glowing outline' }
-    ],
+    [{ value: 'glass', text: 'Glass', tip: 'Frosted glass' }, { value: 'carbon', text: 'Carbon', tip: 'Solid carbon weave' }, { value: 'neon', text: 'Neon', tip: 'Clear body, glowing outline' }, { value: 'liquid', text: 'Liquid', tip: 'Near-clear glass, bright rim' }],
     (v) => {
-      hud.dataset.skin = settings.skin; // undo hover-preview so the reveal still plays
       saveSettings({ skin: v });
       skinReveal();
       skinSeg.setActive(v);
@@ -1400,23 +1560,57 @@ function createControlPanel() {
     DEFAULTS.skin
   );
 
-  // Hover a skin button to preview it; leaving reverts
-  const SKINS = ['glass', 'carbon', 'neon'];
-  const skinBar = skinSeg.row.querySelector('.seg');
-  skinBar.addEventListener('mouseover', (e) => {
-    const b = e.target.closest('button');
-    if (b) hud.dataset.skin = SKINS[[...skinBar.querySelectorAll('button')].indexOf(b)];
-  });
-  skinBar.addEventListener('mouseleave', applySkin);
+  const layoutSeg = makeRow('LAYOUT', 'Card, or Core: the ring becomes the whole HUD',
+    [{ value: 'card', text: 'Card' }, { value: 'core', text: 'Core' }],
+    (v) => {
+      saveSettings({ layout: v });
+      applyLayout();
+      layoutSeg.setActive(v);
+      islandSync();
+    },
+    DEFAULTS.layout
+  );
 
-  const resetBtn = h('button', 'reset', {
-    innerText: 'RESET SETTINGS',
-    tip: 'Restore size, speed, timeout, toggles and position to defaults'
-  });
-  resetBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
+  // Pop-out: float the live HUD in an always-on-top Document Picture-in-Picture window
+  async function popOut() {
+    const dpip = window.documentPictureInPicture;
+    if (!dpip) return;
+    if (pipWin) { pipWin.close(); return; }
+    let w;
+    try {
+      const core = settings.layout === 'core';
+      w = await dpip.requestWindow({ width: 262, height: core ? 225 : 152 });
+    } catch (err) {
+      console.warn('[AutoQueue] Pop-out unavailable:', err.message);
+      return;
+    }
+    pipWin = w;
+    w.document.documentElement.style.background = '#0d1117';
+    w.document.body.style.cssText = 'margin:0;background:#0d1117;overflow:hidden';
+    closeSettings();
+    hud.classList.add('pip');
+    w.document.body.append(host);
+    w.addEventListener('keydown', hotkey);
+    applyMinimized(true);
+    w.addEventListener('pagehide', () => {
+      if (pipWin !== w) return;
+      pipWin = null;
+      hud.classList.remove('pip');
+      document.body.appendChild(host);
+      applyMinimized(true);
+      applyAnchor(settings.hudSide);
+      islandSync();
+      wake(2500);
+    });
+  }
+
+  const popSeg = window.documentPictureInPicture
+    ? makeAction('POP-OUT', 'Float the HUD in an always-on-top window over your game or desktop', 'pop', popOut)
+    : null;
+
+  const resetSeg = makeAction('RESET', 'Restore size, speed, timeout, toggles, skin, layout and position to defaults', '', () => {
     const patch = {};
-    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'fadeLevel', 'island', 'skin']
+    ['autoReady', 'delay', 'size', 'minimized', 'hudSide', 'joinTimeoutMin', 'fadeLevel', 'island', 'skin', 'layout']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
@@ -1426,12 +1620,16 @@ function createControlPanel() {
     refresh();
   });
 
-  panel.append(sizeSeg.row, speedSeg.row, timeoutSeg.row, fadeSeg.row, islandSeg.row, skinSeg.row, resetBtn);
+  [sizeSeg, speedSeg, timeoutSeg, fadeSeg, islandSeg, skinSeg, layoutSeg].forEach((t) => panel.appendChild(t.row));
+  const acts = h('div', 'acts');
+  [popSeg, resetSeg].filter(Boolean).forEach((t) => acts.appendChild(t.row));
+  panel.appendChild(acts);
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
     if (persist) saveSettings({ delay: ms });
     speedSeg.setActive(ms);
+    renderSub();
     renderTimer(true);
   }
 
@@ -1440,6 +1638,7 @@ function createControlPanel() {
     settingsOpen = !settingsOpen;
     paintSettings();
     gear.classList.toggle('on', settingsOpen);
+    if (settingsOpen) requestAnimationFrame(() => [sizeSeg, speedSeg, timeoutSeg, fadeSeg, islandSeg, skinSeg, layoutSeg].forEach((t) => t.refit()));
     if (settingsOpen && !reduceMotion) {
       const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
       const g = gear.getBoundingClientRect();
@@ -1456,6 +1655,7 @@ function createControlPanel() {
   hud.append(inner);
 
   // Apply saved state, then dock to corner
+  applyLayout();
   applyMinimized();
   applySize();
   applySkin();
@@ -1468,15 +1668,17 @@ function createControlPanel() {
   fadeSeg.setActive(settings.fadeLevel);
   islandSeg.setActive(settings.island);
   skinSeg.setActive(settings.skin);
+  layoutSeg.setActive(settings.layout);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
   fitWidth(true);
 
   function refresh() {
+    applyLayout();
     applyMinimized();
     applySize();
     applySkin();
-    if (!isDragging) applyAnchor(settings.hudSide);
+    if (!isDragging && !pipWin) applyAnchor(settings.hudSide);
     renderReadyState();
     sizeSeg.setActive(settings.size);
     paintTimeout(settings.joinTimeoutMin);
@@ -1484,6 +1686,7 @@ function createControlPanel() {
     fadeSeg.setActive(settings.fadeLevel);
     islandSeg.setActive(settings.island);
     skinSeg.setActive(settings.skin);
+    layoutSeg.setActive(settings.layout);
     islandSync();
     wake(3000);
   }
@@ -1514,7 +1717,7 @@ function createControlPanel() {
   }
 
   function avoidSiteUI() {
-    if (isDragging || document.hidden || !hud.isConnected) return;
+    if (isDragging || document.hidden || pipWin || !hud.isConnected) return;
     const r = hud.getBoundingClientRect();
     const base = r.bottom + lift;
     const top = r.top + lift;
@@ -1566,12 +1769,33 @@ function findPlayButton() {
 }
 
 // --- Match page helpers ---
-function detectMatchPhase() {
-  const text = (document.body ? document.body.innerText : '').toUpperCase();
+function detectMatchPhase(text) {
+  const up = text.toUpperCase();
   for (const [needle, label] of MATCH_PHASES) {
-    if (text.includes(needle)) return label;
+    if (up.includes(needle)) return label;
   }
   return 'IN MATCH';
+}
+
+// innerText forces layout, so cache what we read from it; the observer marks it stale on any page change
+let domDirty = true;
+let pageSnapAt = 0;
+let pageSnap = { bans: 0, left: false, cancel: false, phase: 'IN MATCH' };
+function pageSnapshot() {
+  const now = Date.now();
+  if (domDirty || now - pageSnapAt > 700) {
+    domDirty = false;
+    pageSnapAt = now;
+    const text = document.body ? document.body.innerText : '';
+    const area = document.querySelector('main, .queue-container, #root, #app') || document.body;
+    pageSnap = {
+      bans: text.toLowerCase().split(BAN_PHRASE).length - 1,
+      left: text.includes('You have left the queue'),
+      cancel: (area === document.body ? text : area.innerText).includes('Cancel Search'),
+      phase: detectMatchPhase(text)
+    };
+  }
+  return pageSnap;
 }
 
 // --- Single Main Loop ---
@@ -1588,19 +1812,19 @@ function runTick() {
   // Match pages: only status, plus Ready Up when showing
   if (onMatch && !readyBtn) {
     if (isBotEnabled) {
-      const phase = detectMatchPhase();
+      const phase = pageSnapshot().phase;
       updateHUDStatus(phase, phase === 'MATCH FINISHED' ? '#22c55e' : '#a78bfa');
     }
     return;
   }
 
-  const pageText = document.body ? document.body.innerText : '';
+  const snap = pageSnapshot();
 
-  const bans = pageText.toLowerCase().split(BAN_PHRASE).length - 1;
+  const bans = snap.bans;
   if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)');
   banCount = bans;
 
-  const leftQueue = pageText.includes('You have left the queue');
+  const leftQueue = snap.left;
   if (leftQueue && !leftQueueSeen) {
     leftQueueSeen = true;
     if (isBotEnabled) pauseBot('LEFT QUEUE (PAUSED)');
@@ -1628,8 +1852,7 @@ function runTick() {
   }
 
   // Already searching
-  const queueArea = document.querySelector('main, .queue-container, #root, #app') || document.body;
-  if (queueArea.innerText.includes('Cancel Search')) {
+  if (snap.cancel) {
     joinDeadline = null;
     updateHUDStatus('IN QUEUE', '#38bdf8');
     return;
@@ -1720,11 +1943,12 @@ function start() {
     for (const m of mutations) {
       const node = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (node && node.closest && node.closest('#aq-host')) continue;
+      domDirty = true;
       createControlPanel();
       queueTick();
       return;
     }
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
   setInterval(tick, 150);
 }
