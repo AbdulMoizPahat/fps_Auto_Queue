@@ -44,8 +44,7 @@ let hasClickedReadyUp = false;
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
-let pauseReason = null;   // why the bot auto-paused (shown in the banner)
-let pauseTone = '#ef4444'; // banner tint for the current pause reason
+let pauseReason = null;   // true for a few seconds after an auto-pause (keeps the HUD open so the reason is seen)
 let pauseAt = 0;          // when the bot last auto-paused
 let autoOpened = false;   // true if the auto-pause expanded a minimized HUD
 let pipWin = null;        // Document Picture-in-Picture window while the HUD is popped out
@@ -68,20 +67,6 @@ const BAN_PHRASE = 'banned from playing in queues';
 
 // Dock insets: the right side has site UI (toolbar, + button), so leave extra room
 const DOCK_PAD = { left: 24, right: 90, bottom: 24 };
-
-// Banner text for each auto-pause
-const PAUSE_REASONS = {
-  'BANNED (PAUSED)': 'The site says you are banned from queues.',
-  'LEFT QUEUE (PAUSED)': 'You left the queue.',
-  'JOIN TIMEOUT (PAUSED)': 'Could not get into a queue in time.'
-};
-
-// Banner tint for each auto-pause
-const PAUSE_TONES = {
-  'BANNED (PAUSED)': '#ef4444',
-  'LEFT QUEUE (PAUSED)': '#f59e0b',
-  'JOIN TIMEOUT (PAUSED)': '#fb923c'
-};
 
 // Plain-English second line under the status (open card only)
 const SUBS = {
@@ -237,7 +222,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .ibtn{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;
   border-radius:6px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#f1f5f9;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 -1px 0 rgba(0,0,0,.3)}
-.ibtn:active,.chip:active,.resume:active,.reset:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.45)}
+.ibtn:active,.chip:active,.reset:active{box-shadow:inset 0 2px 4px rgba(0,0,0,.45)}
 .ibtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s ease}
 .gear.on svg{transform:rotate(90deg)}
 .min .gear{display:none}
@@ -250,9 +235,10 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.orb[data-skin]{--r:999px}
 
 /* body */
-.body{width:248px;display:flex;flex-direction:column;gap:10px;padding:10px 12px;overflow:hidden;max-height:700px;
-  transition:max-height .28s ease,opacity .2s ease,padding .28s ease,visibility .28s}
-.min .body{max-height:0;opacity:0;visibility:hidden;padding-top:0;padding-bottom:0}
+.body{width:248px;display:grid;grid-template-rows:1fr;padding:10px 12px;overflow:hidden;
+  transition:grid-template-rows .32s cubic-bezier(.2,.8,.2,1),opacity .2s ease,padding .32s cubic-bezier(.2,.8,.2,1),visibility .32s}
+.bin{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:10px}
+.min .body{grid-template-rows:0fr;opacity:0;visibility:hidden;padding-top:0;padding-bottom:0}
 .row{display:flex;align-items:stretch;gap:6px}
 .go{--glow:rgba(34,197,94,.5);--bevel:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -2px 0 rgba(0,0,0,.25);position:relative;overflow:hidden;flex:1;padding:9px 0;font-size:12px;font-weight:800;letter-spacing:.8px;color:#fff;
   background:#16a34a;border-radius:8px;box-shadow:var(--bevel);
@@ -271,29 +257,14 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .glabel{position:relative;display:inline-block;transition:translate .15s ease}
 .ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.35);pointer-events:none}
 .dg{display:inline-block}
-.bwrap{display:grid;grid-template-rows:0fr;margin-bottom:-10px;opacity:0;visibility:hidden;
-  transition:grid-template-rows .25s ease,margin .25s ease,opacity .2s ease,visibility .25s}
-.bwrap.show{grid-template-rows:1fr;margin-bottom:0;opacity:1;visibility:visible}
-.banner{min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;
-  font-size:11px;font-weight:600;line-height:1.3;color:#fca5a5}
-.resume{position:relative;overflow:hidden;flex-shrink:0;padding:4px 8px;font-size:11px;font-weight:800;letter-spacing:.5px;border-radius:4px;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25);
-  color:#4ade80;background:rgba(34,197,94,.2);border:1px solid rgba(34,197,94,.4)}
-
-/* settings panel: control-center tiles */
-.panel{display:flex;flex-direction:column;gap:8px;overflow:hidden;
-  max-height:0;opacity:0;visibility:hidden;padding-top:0;margin-top:-10px;
+/* settings panel: control-center tiles (height animates via grid rows, so it always matches the real content) */
+.panel{display:grid;grid-template-rows:0fr;overflow:hidden;
+  opacity:0;visibility:hidden;padding-top:0;margin-top:-10px;
   border-top:0 solid rgba(255,255,255,.08);
-  transition:max-height .25s ease,opacity .2s ease,padding .25s ease,margin .25s ease,border-width .25s ease,visibility .25s}
-.panel.open{max-height:400px;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
-.panel.open>*{animation:aq-in .25s ease backwards}
-.panel.open>:nth-child(2){animation-delay:.04s}
-.panel.open>:nth-child(3){animation-delay:.08s}
-.panel.open>:nth-child(4){animation-delay:.12s}
-.panel.open>:nth-child(5){animation-delay:.16s}
-.panel.open>:nth-child(6){animation-delay:.2s}
-.panel.open>:nth-child(7){animation-delay:.24s}
-.panel.open>:nth-child(8){animation-delay:.28s}
+  transition:grid-template-rows .32s cubic-bezier(.2,.8,.2,1),opacity .2s ease,padding .32s cubic-bezier(.2,.8,.2,1),margin .32s cubic-bezier(.2,.8,.2,1),border-width .32s ease,visibility .32s}
+.panel.open{grid-template-rows:1fr;opacity:1;visibility:visible;padding-top:10px;margin-top:0;border-top-width:1px}
+.pin{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:8px}
+.panel.open .pin>*{animation:aq-in .26s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i,0) * 24ms)}
 @keyframes aq-in{from{opacity:0;transform:translateY(-4px)}}
 .srow{display:flex;align-items:center;gap:8px;margin:0 -4px;padding:0 4px;border-radius:6px;transition:background-color .15s ease}
 .srow:hover{background:rgba(255,255,255,.04)}
@@ -351,11 +322,6 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 
 .inner{width:100%}
 
-/* RESUME nudge while the pause banner is showing */
-@keyframes aq-nudge{
-  0%,100%{box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25),0 0 0 0 rgba(34,197,94,.55)}
-  60%{box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.25),0 0 0 6px rgba(34,197,94,0)}}
-.bwrap.show .resume{animation:aq-nudge 1.6s ease-out infinite}
 
 /* pill breathing glow while running */
 @keyframes aq-glow{50%{box-shadow:inset 0 1px 0 var(--hl),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) 12px 32px rgba(0,0,0,.6),0 0 16px color-mix(in srgb,var(--tone) 50%,transparent)}}
@@ -365,7 +331,6 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .tick.hot{stroke:var(--tone);filter:drop-shadow(0 0 3px var(--tone))}
 .tick.wave{stroke:color-mix(in srgb,var(--tone) 50%,transparent)}
 .gear:not(.on):hover svg{transform:rotate(30deg)}
-.banner{color:var(--bt,#fca5a5);border-left:2px solid var(--bt,#ef4444);padding-left:8px}
 .hud:not([data-skin=liquid]){--ac:#38bdf8}
 .hud[data-skin=carbon]{--ac:#fbbf24}
 .hud[data-skin=neon]{--ac:var(--tone)}
@@ -463,13 +428,16 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 
 /* native squircle corners (Chromium 139+) on the small controls; the big glass panel stays a plain rounded rect (faster to paint) */
 @supports (corner-shape:squircle){
-  .go,.chip,.ibtn,.reset,.seg,.resume{corner-shape:squircle}
+  .go,.chip,.ibtn,.reset,.seg{corner-shape:squircle}
 }
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.edge{display:none}}
 `;
 
 const css = (el, styles) => Object.assign(el.style, styles);
+
+// Radius a circle centred at (x, y) needs to fully cover a w x h box whose corner is the origin
+const coverRadius = (x, y, w, h) => Math.ceil(Math.hypot(Math.max(x, w - x), Math.max(y, h - y))) + 8;
 
 // Tiny element factory: h('button', 'cls', { tip: '...' })
 function h(tag, cls, props) {
@@ -584,21 +552,26 @@ function toggleBot() {
 function pauseBot(reasonText) {
   isBotEnabled = false;
   saveSettings({ enabled: false });
-  pauseReason = PAUSE_REASONS[reasonText] || null;
-  pauseTone = PAUSE_TONES[reasonText] || '#ef4444';
+  pauseReason = true;
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED', '#ef4444');
   if (hudApi) hudApi.shake();
   pauseAt = Date.now();
-  if (isMinimized) { // expand so the reason banner and Resume button are visible
+  if (isMinimized) { // expand so the reason is visible
     isMinimized = false;
     autoOpened = true;
     saveSettings({ minimized: false });
     if (hudApi) hudApi.refresh();
   }
-  // after 5s the HUD folds back down; the pill keeps showing the reason (hover to Resume)
-  setTimeout(() => { if (hudApi) hudApi.sleep(); }, 5000);
+  // after 5s the HUD folds back down; hover it to read the reason, tap the eye / press START to go again
+  const at = pauseAt;
+  setTimeout(() => {
+    if (pauseAt !== at || isBotEnabled) return;  // started again, or paused again since
+    pauseReason = null;                           // fold back to the small orb; the reason stays as the status text
+    if (typeof renderToggleState === 'function') renderToggleState();
+    if (hudApi) hudApi.sleep();
+  }, 5000);
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
 }
 
@@ -858,7 +831,7 @@ function createControlPanel() {
 
   const setIcon = (btn, key) => { btn.innerHTML = svgIcon(ICONS[key]); };
 
-  // Orb: paused + collapsed (and no pause banner waiting) = just the ring
+  // Orb: paused + collapsed (and not just auto-paused) = just the ring
   function syncOrb() {
     hud.classList.toggle('orb', collapsed() && !isBotEnabled && !pauseReason);
   }
@@ -1038,19 +1011,23 @@ function createControlPanel() {
 
   // --- Body ---
   const body = h('div', 'body');
+  const bin = h('div', 'bin');
+  body.appendChild(bin);
   let settingsOpen = false;
 
   const panel = h('div', 'panel');
+  const pin = h('div', 'pin');
+  panel.appendChild(pin);
   let closingAnims = [];
   function paintSettings() {
     closingAnims.forEach((a) => a.cancel());
     closingAnims = [];
     if (!settingsOpen && panel.classList.contains('open') && !reduceMotion) {
-      const kids = [...panel.children];
+      const kids = [...pin.children];
       closingAnims = kids.map((el, i) => {
         const a = el.animate(
           [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }],
-          { duration: 170, delay: (kids.length - 1 - i) * 30, easing: 'ease-in', fill: 'both' }
+          { duration: 130, delay: (kids.length - 1 - i) * 14, easing: 'ease-in', fill: 'both' }
         );
         a.onfinish = () => a.cancel();
         return a;
@@ -1075,7 +1052,7 @@ function createControlPanel() {
 
   let wasCollapsed = null;
   function unfold() {
-    [gear, ...body.children].forEach((el, i) => el.animate(
+    [gear, ...bin.children].forEach((el, i) => el.animate(
       [{ opacity: 0, transform: 'translateY(-8px) scale(.96)' }, { opacity: 1, transform: 'none' }],
       { duration: 380, delay: i * 55, easing: SPRING, fill: 'backwards' }
     ));
@@ -1118,17 +1095,6 @@ function createControlPanel() {
     saveSettings({ minimized: isMinimized });
     applyMinimized();
   });
-
-  const bwrap = h('div', 'bwrap');
-  const banner = h('div', 'banner');
-  const bannerText = h('span');
-  const resumeBtn = h('button', 'resume', { innerText: 'RESUME' });
-  resumeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleBot();
-  });
-  banner.append(bannerText, resumeBtn);
-  bwrap.appendChild(banner);
 
   const row = h('div', 'row');
 
@@ -1179,7 +1145,7 @@ function createControlPanel() {
     toggleLabel.style.translate = `${(-dx * 0.7).toFixed(1)}px ${(-dy * 0.7).toFixed(1)}px`;
   });
   toggleBtn.addEventListener('pointerleave', () => { toggleBtn.style.translate = ''; toggleLabel.style.translate = ''; });
-  [toggleBtn, readyChip, gear, min, resumeBtn].forEach(addRipple);
+  [toggleBtn, readyChip, gear, min].forEach(addRipple);
 
   // Magnetic icon buttons (gear, minimize)
   [gear, min].forEach((b) => {
@@ -1368,8 +1334,6 @@ function createControlPanel() {
     wasOn = isBotEnabled;
     setRoll(toggleLabel, isBotEnabled ? 'STOP' : 'START');
     toggleBtn.classList.toggle('stop', isBotEnabled);
-    bwrap.classList.toggle('show', !isBotEnabled && !!pauseReason);
-    if (pauseReason) { bannerText.innerText = pauseReason; banner.style.setProperty('--bt', pauseTone); }
     hud.classList.toggle('off', !isBotEnabled && !pauseReason);
     hud.classList.toggle('run', isBotEnabled);
     syncOrb();
@@ -1602,8 +1566,10 @@ function createControlPanel() {
     hud.style.background = 'none';
     const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
     const p = hud.getBoundingClientRect(), g = skinSeg.row.getBoundingClientRect();
-    const at = `${(g.left + g.width / 2 - p.left) / k}px ${(g.top + g.height / 2 - p.top) / k}px`;
-    after.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(420px at ${at})` }], { duration: 520, easing: 'ease-out' })
+    const ax = (g.left + g.width / 2 - p.left) / k, ay = (g.top + g.height / 2 - p.top) / k;
+    const at = `${ax}px ${ay}px`;
+    const R = coverRadius(ax, ay, hud.offsetWidth, hud.offsetHeight);
+    after.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(${R}px at ${at})` }], { duration: 520, easing: 'ease-out' })
       .onfinish = () => { hud.style.background = ''; before.remove(); after.remove(); revealing = false; };
   }
 
@@ -1687,10 +1653,11 @@ function createControlPanel() {
     refresh();
   });
 
-  [sizeSeg, speedSeg, timeoutSeg, fadeSeg, islandSeg, skinSeg, layoutSeg, effectsSeg].forEach((t) => panel.appendChild(t.row));
+  [sizeSeg, speedSeg, timeoutSeg, fadeSeg, islandSeg, skinSeg, layoutSeg, effectsSeg].forEach((t) => pin.appendChild(t.row));
   const acts = h('div', 'acts');
   [popSeg, resetSeg].filter(Boolean).forEach((t) => acts.appendChild(t.row));
-  panel.appendChild(acts);
+  pin.appendChild(acts);
+  [...pin.children].forEach((el, i) => el.style.setProperty('--i', i));
 
   function updateActiveSpeed(ms, persist = true) {
     clickIntervalMs = ms;
@@ -1710,13 +1677,15 @@ function createControlPanel() {
       const k = hud.getBoundingClientRect().width / hud.offsetWidth || 1;
       const g = gear.getBoundingClientRect();
       const p = panel.getBoundingClientRect();
-      const at = `${(g.left + g.width / 2 - p.left) / k}px ${(g.top + g.height / 2 - p.top) / k}px`;
-      panel.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(420px at ${at})` }], { duration: 450, easing: 'ease-out' });
+      const gx = (g.left + g.width / 2 - p.left) / k, gy = (g.top + g.height / 2 - p.top) / k;
+      const R = coverRadius(gx, gy, panel.offsetWidth, 11 + pin.scrollHeight); // panel's final size, so the circle always ends fully open
+      const at = `${gx}px ${gy}px`;
+      panel.animate([{ clipPath: `circle(0px at ${at})` }, { clipPath: `circle(${R}px at ${at})` }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
     }
   });
 
   // --- Assemble ---
-  body.append(bwrap, row, panel);
+  bin.append(row, panel);
   const inner = h('div', 'inner');
   inner.append(header, body, h('div', 'edge'), trace);
   hud.append(inner);
