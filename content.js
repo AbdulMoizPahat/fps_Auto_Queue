@@ -12,8 +12,6 @@ const DEFAULTS = {
   skin: 'liquid',     // HUD look: 'glass' | 'carbon' | 'neon' | 'liquid' | 'holo'
   effects: 'full',    // 'full' | 'lite' (lite = no blur/grain/heavy animations)
   ambient: true,      // soft glow in the eye's colour on the page edge next to the HUD
-  dock: 'none',       // 'none' | 'left' | 'right': slim tab on the screen edge (drag the HUD past the edge)
-  dockBottom: 24,     // px from the bottom while docked
 };
 
 // Real damped springs as CSS linear() easing (falls back to a bezier where unsupported)
@@ -60,13 +58,13 @@ function collapsed() {
 const CLICKABLE = 'button, div[role="button"], a';
 const BAN_PHRASE = 'banned from playing in queues';
 
-// Dock insets: the right side has site UI (toolbar, + button), so leave extra room
-const DOCK_PAD = { left: 24, right: 90, bottom: 24 };
-const GLIDE = 'cubic-bezier(.22,1,.36,1)'; // smooth decelerate, no overshoot (drop, dock, dodging side panels)
+// Corner insets: the right side has a site button, so leave just enough room for it
+const DOCK_PAD = { left: 24, right: 72, bottom: 24 };
+const GLIDE = 'cubic-bezier(.22,1,.36,1)'; // smooth decelerate, no overshoot (drop, dodging side panels)
 
 // Plain-English second line under the status (open card only)
 const SUBS = {
-  'PAUSED': 'Tap the eye to start · hold for settings',
+  'PAUSED': 'Tap to start · hold for settings',
   'STANDBY': 'Waiting for the Play button',
   'JOINING QUEUE...': () => `Clicking Play every ${clickIntervalMs}ms`,
   'IN QUEUE': () => (isAutoReadyEnabled ? 'Searching · auto-ready is on' : 'Searching · you press Ready'),
@@ -199,8 +197,8 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .txt{min-width:0;max-width:100%;display:flex;flex-direction:column;justify-content:center;align-items:center}
 .stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font:800 11px ui-monospace,SFMono-Regular,Menlo,monospace;text-transform:uppercase;letter-spacing:.12em;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
-.ssub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px;
-  font:600 9px/1.2 Inter,-apple-system,system-ui,sans-serif;letter-spacing:.2px;color:#94a3b8}
+.ssub{min-width:0;max-width:100%;margin-top:3px;white-space:normal;text-align:center;
+  font:600 11px/1.3 Inter,-apple-system,system-ui,sans-serif;letter-spacing:.2px;color:#cbd5e1}
 .min .ssub{display:none}
 .hud.run .stext{text-shadow:0 0 8px color-mix(in srgb,var(--tone) 60%,transparent)}
 .hx{display:none}
@@ -287,7 +285,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud[data-skin=liquid]::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;mix-blend-mode:screen;opacity:.55;
   background:radial-gradient(130% 70% at 18% -12%,rgba(255,255,255,.4),transparent 55%)}
 .hud[data-skin=liquid] .stext{font-weight:900;letter-spacing:.1em;text-shadow:0 1px 3px rgba(0,0,0,.55)}
-.hud[data-skin=liquid] .ssub{color:#cbd5e1;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.hud[data-skin=liquid] .ssub{color:#e2e8f0;text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .hud[data-skin=liquid] .tick{stroke:rgba(255,255,255,.3)}
 .hud[data-skin=liquid] .chip{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.3);box-shadow:inset 0 1px 1px rgba(255,255,255,.5),inset 0 -1px 1px rgba(0,0,0,.18)}
 
@@ -410,11 +408,8 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.min.inq .wv{display:flex}
 .hud.lite .wv i{animation:none;transform:scaleY(.6)}
 
-/* edge dock: a slim glowing tab on the screen edge that slides out when you come near */
+/* smooth sideways glide when the HUD dodges a site panel or snaps to a corner */
 .hud.glide{transition:${BASE_TRANSITION},left .45s ${GLIDE},right .45s ${GLIDE}}
-.hud.docked.min{border-color:color-mix(in srgb,var(--tone) 80%,transparent)!important;
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 30%,transparent),0 0 16px color-mix(in srgb,var(--tone) 55%,transparent)!important}
-.hud.dock-ready{box-shadow:0 0 0 2px color-mix(in srgb,var(--tone) 75%,transparent),0 0 26px color-mix(in srgb,var(--tone) 60%,transparent)!important}
 
 /* ambient light: the eye's colour bleeds onto the page edge beside the HUD */
 .amb{position:fixed;bottom:0;width:640px;height:520px;max-width:100vw;max-height:100vh;pointer-events:none;z-index:9999998;opacity:0;
@@ -501,8 +496,6 @@ function loadSettings(callback) {
       if (!SKINS.includes(settings.skin)) settings.skin = 'glass';
       if (settings.effects !== 'lite') settings.effects = 'full';
       settings.ambient = settings.ambient !== false;
-      if (!['none', 'left', 'right'].includes(settings.dock)) settings.dock = 'none';
-      if (!Number.isFinite(settings.dockBottom)) settings.dockBottom = 24;
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
       isBotEnabled = settings.enabled === true;
@@ -631,33 +624,19 @@ function createControlPanel() {
   let snapTimer = null;
   let isDragging = false;
   let lift = 0; // px the HUD is nudged up to clear site UI
-  let pushX = 0; // how far the drag is pushing past a screen edge (dock gesture)
   let panelL = 0, panelR = 0; // width of a big site panel on the left / right edge (the HUD slides out of its way)
   let panelElL = null, panelElR = null; // the panel elements themselves, so their edge can be followed every frame
   let following = false, trackRaf = 0, trackUntil = 0, scanTick = 0, rawL = 0, rawR = 0, trackStart = 0;
 
   const setTone = (t) => { hud.style.setProperty('--tone', t); amb.style.setProperty('--tone', t); };
 
-  // Docked tab: only an 18px sliver peeks from the screen edge while idle; fully visible when awake
-  function dockOffset() {
-    if (!collapsed()) return 10;
-    return -Math.round(pillWidth() * (SIZE_SCALE[settings.size] || 1) - 18);
-  }
-
   function applyAnchor(side) {
-    const docked = settings.dock !== 'none' && !pipWin;
-    if (docked) side = settings.dock;
-    hud.classList.toggle('docked', docked && !isDragging);
     hud.classList.toggle('glide', !isDragging && !following);
-    const dockEdge = docked ? dockOffset() : 0;
-    // docked: the hidden sliver blends into a fully visible HUD (14px off the panel) as the panel slides in
-    const edgeL = docked ? dockEdge + (14 - dockEdge) * Math.min(1, panelL / 50) : 0;
-    const edgeR = docked ? dockEdge + (14 - dockEdge) * Math.min(1, panelR / 50) : 0;
     css(hud, {
       top: 'auto',
-      bottom: `${(docked ? settings.dockBottom : DOCK_PAD.bottom) + lift}px`,
-      left: side === 'left' ? `${docked ? edgeL + panelL : Math.max(DOCK_PAD.left, panelL + 14)}px` : 'auto',
-      right: side === 'right' ? `${docked ? edgeR + panelR : Math.max(DOCK_PAD.right, panelR + 14)}px` : 'auto',
+      bottom: `${DOCK_PAD.bottom + lift}px`,
+      left: side === 'left' ? `${Math.max(DOCK_PAD.left, panelL + 14)}px` : 'auto',
+      right: side === 'right' ? `${Math.max(DOCK_PAD.right, panelR + 14)}px` : 'auto',
       transformOrigin: `bottom ${side}`
     });
     hud.style.setProperty('--sx', side === 'left' ? '8px' : '-8px');
@@ -676,7 +655,7 @@ function createControlPanel() {
       else if (/READY UP \(MANUAL\)/.test(t)) level = 0.6;
       else level = 0.26;
     }
-    const side = settings.dock !== 'none' ? settings.dock : settings.hudSide;
+    const side = settings.hudSide;
     amb.classList.toggle('left', side === 'left');
     amb.classList.toggle('right', side !== 'left');
     amb.style.setProperty('--ao', String(level));
@@ -709,8 +688,6 @@ function createControlPanel() {
     const safeTop = Math.round(Math.min(Math.max(pad, top), maxTop));
     const ox = left - safeLeft, oy = top - safeTop;
     const over = Math.abs(ox) > 1 || Math.abs(oy) > 1;
-    pushX = ox;
-    hud.classList.toggle('dock-ready', Math.abs(ox) > 28);
     css(hud, {
       left: `${safeLeft}px`, top: `${safeTop}px`, bottom: 'auto', right: 'auto',
       transformOrigin: `${ox > 1 ? 'right' : 'left'} ${oy > 1 ? 'bottom' : 'top'}`,
@@ -720,7 +697,7 @@ function createControlPanel() {
 
   function resetToDefault() {
     clearTimeout(snapTimer);
-    saveSettings({ hudSide: DEFAULTS.hudSide, dock: 'none' });
+    saveSettings({ hudSide: DEFAULTS.hudSide });
     applyAnchor(DEFAULTS.hudSide);
   }
 
@@ -740,27 +717,6 @@ function createControlPanel() {
     snapTimer = setTimeout(() => {
       hud.style.transition = '';
       if (!isDragging) applyAnchor(settings.hudSide); // same spot, just switches back to corner anchoring
-    }, 440);
-  }
-
-  function snapToDock(side) {
-    const k = SIZE_SCALE[settings.size] || 1;
-    const rect = hud.getBoundingClientRect();
-    const maxBottom = Math.max(DOCK_PAD.bottom, window.innerHeight - 560 * k - 12); // leave room for the HUD to open upwards
-    const bottom = Math.round(Math.min(maxBottom, Math.max(DOCK_PAD.bottom, window.innerHeight - rect.bottom)));
-    saveSettings({ dock: side, hudSide: side, dockBottom: bottom });
-    const w = hud.offsetWidth * k;
-    const cw = document.documentElement.clientWidth, ch = document.documentElement.clientHeight;
-    hud.style.transition = `${BASE_TRANSITION}, rotate 0.25s ease-out, left 0.42s ${GLIDE}, top 0.42s ${GLIDE}`;
-    css(hud, {
-      left: `${side === 'left' ? 10 + panelL : cw - w - 10 - panelR}px`,
-      top: `${ch - hud.offsetHeight * k - bottom - lift}px`,
-      right: 'auto', bottom: 'auto', scale: ''
-    });
-    clearTimeout(snapTimer);
-    snapTimer = setTimeout(() => {
-      hud.style.transition = '';
-      if (!isDragging) { applyAnchor(side); islandSync(); }
     }, 440);
   }
 
@@ -908,7 +864,6 @@ function createControlPanel() {
     if (!hud.isConnected) return;
     if (instant) hud.style.transition = 'none';
     hud.style.width = collapsed() ? `${pillWidth()}px` : '';
-    if (settings.dock !== 'none' && !isDragging && !pipWin) applyAnchor(settings.hudSide);
     if (instant) { void hud.offsetWidth; hud.style.transition = ''; }
   }
 
@@ -1039,8 +994,7 @@ function createControlPanel() {
     isDragging = true;
     moved = false;
     hud.classList.add('drag');
-    hud.classList.remove('docked', 'glide');
-    pushX = 0;
+    hud.classList.remove('glide');
     vx = 0;
     lastMoveAt = 0;
     islandSync();
@@ -1083,13 +1037,9 @@ function createControlPanel() {
     hud.style.scale = '';
     clearTimeout(tiltTimer);
     header.style.cursor = '';
-    hud.classList.remove('dock-ready');
     const flicked = performance.now() - lastMoveAt < 80 && Math.abs(vx) > 6;
-    if (moved && Math.abs(pushX) > 28 && !pipWin) snapToDock(pushX < 0 ? 'left' : 'right'); // pushed past the screen edge: dock
-    else if (moved) {
-      if (settings.dock !== 'none') saveSettings({ dock: 'none' });
-      snapToCorner(flicked ? (vx > 0 ? 'right' : 'left') : null);
-    } else applyAnchor(settings.hudSide);
+    if (moved) snapToCorner(flicked ? (vx > 0 ? 'right' : 'left') : null);
+    else applyAnchor(settings.hudSide);
   }, { signal });
 
   header.addEventListener('dblclick', (e) => {
@@ -1736,7 +1686,7 @@ function createControlPanel() {
 
   const resetSeg = makeAction('RESET', 'Restore size, speed, timeout, Auto-Ready, skin, effects, ambient and position to defaults', '', () => {
     const patch = {};
-    ['autoReady', 'delay', 'size', 'hudSide', 'joinTimeoutMin', 'skin', 'effects', 'ambient', 'dock', 'dockBottom']
+    ['autoReady', 'delay', 'size', 'hudSide', 'joinTimeoutMin', 'skin', 'effects', 'ambient']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
@@ -1811,8 +1761,8 @@ function createControlPanel() {
     paintTimeout(settings.joinTimeoutMin);
     updateActiveSpeed(clickIntervalMs, false);
     skinSeg.setActive(settings.skin);
-  effectsSeg.setActive(settings.effects);
-  ambientSeg.setActive(settings.ambient);
+    effectsSeg.setActive(settings.effects);
+    ambientSeg.setActive(settings.ambient);
     refreshRadial();
     syncAmbient();
     islandSync();
