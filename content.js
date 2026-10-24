@@ -2185,3 +2185,113 @@ if (document.readyState === 'loading') {
 } else {
   init();
 }
+
+// --- Live score sync (match pages) ---
+// The site shows the score from a socket that can be blocked on some networks, so it never updates by itself.
+// While a match page is open, poll the same API the page uses and write the live score into the header and the map card.
+(function liveScoreSync() {
+  const POLL_MS = 10000;
+  let busy = false;
+  let lastSig = '';
+  let warned = false;
+
+  const matchId = () => (location.pathname.match(/^\/match\/(\d+)/) || [])[1] || null;
+  const isNum = (n) => /^\d+$/.test(n.nodeValue.trim());
+
+  function textNodes(root) {
+    const out = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = n.parentElement;
+        if (p && p.closest('script,style,noscript,#aq-host')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walker.nextNode()) out.push(walker.currentNode);
+    return out;
+  }
+
+  // Smallest ancestor of `anchor` that holds at least `min` number-only text nodes
+  function climb(anchor, min) {
+    let el = anchor.parentElement;
+    for (let i = 0; el && el !== document.body && i < 7; i++, el = el.parentElement) {
+      if (textNodes(el).filter(isNum).length >= min) return el;
+    }
+    return null;
+  }
+
+  function setText(node, value) {
+    const v = String(value);
+    if (node.nodeValue.trim() !== v) node.nodeValue = v;
+  }
+
+  // The big header score: the two number nodes with the largest font (the small ones are Elo gain/loss)
+  function updateHeader(first, second) {
+    const start = textNodes(document.body).find((n) => n.nodeValue.toLowerCase().includes('start date'));
+    const header = start && climb(start, 2);
+    if (!header) return null;
+    const nums = textNodes(header).filter(isNum);
+    const size = (n) => parseFloat(getComputedStyle(n.parentElement).fontSize) || 0;
+    const top = Math.max(...nums.map(size));
+    const big = nums.filter((n) => size(n) === top);
+    if (big.length < 2) return header;
+    setText(big[0], first);
+    setText(big[1], second);
+    return header;
+  }
+
+  // The score on a map card: found by its map name, skipping the header
+  function updateMapCard(name, first, second, header) {
+    const label = name.toLowerCase();
+    const anchors = textNodes(document.body).filter((n) =>
+      n.nodeValue.trim().toLowerCase() === label && !(header && header.contains(n)));
+    for (const a of anchors) {
+      const card = climb(a, 2);
+      if (!card || (header && card.contains(header))) continue;
+      const nums = textNodes(card).filter(isNum);
+      setText(nums[0], first);
+      setText(nums[1], second);
+      return;
+    }
+  }
+
+  async function sync() {
+    const id = matchId();
+    if (busy || document.hidden || !id) return;
+    busy = true;
+    try {
+      const res = await fetch(`/api/v1/match-detail/${id}/overview`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = (await res.json()).match;
+      if (!data) return;
+
+      // Final scores are already drawn by the site; only fill in while the header shows "-"
+      const cs = data.scores && data.scores.challengerTeam && data.scores.challengerTeam.score;
+      if (/^\d+$/.test(String(cs))) return;
+
+      const scored = (data.maps || []).filter((m) => m.firstScore !== null && m.secondScore !== null);
+      if (!scored.length) return;
+      const live = scored.find((m) => !m.isFinished) || scored[scored.length - 1];
+
+      const sig = scored.map((m) => `${m.id}:${m.firstScore}-${m.secondScore}`).join('|');
+      const header = updateHeader(live.firstScore, live.secondScore);
+      for (const m of scored) updateMapCard(m.map.name, m.firstScore, m.secondScore, header);
+      if (sig !== lastSig) {
+        lastSig = sig;
+        console.log(`[AutoQueue] Score updated: ${live.firstScore} : ${live.secondScore}`);
+      }
+    } catch (err) {
+      if (!warned) { warned = true; console.warn('[AutoQueue] Score sync problem:', err.message); }
+    } finally {
+      busy = false;
+    }
+  }
+
+  setInterval(sync, POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+})();
