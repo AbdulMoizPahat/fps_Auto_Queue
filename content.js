@@ -158,6 +158,8 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   transition:${BASE_TRANSITION}}
 
 .hud.off .ring,.hud.off .status{opacity:.8}
+/* cursor is on the site's side toolbar next to the HUD: step aside so the site's tooltips are readable */
+.hud.ghost{opacity:0!important;pointer-events:none!important}
 .hud.run{--hl:color-mix(in srgb,var(--tone) 55%,transparent)}
 
 
@@ -639,6 +641,11 @@ function createControlPanel() {
   const host = h('div');
   host.id = 'aq-host';
   host.style.all = 'initial';
+  // The host also acts as an invisible spacer at the very end of the page, so when you scroll to the bottom
+  // the last page content (footers, buttons, text) can sit clear above the HUD instead of behind it
+  host.style.display = 'block';
+  host.style.height = '96px';
+  host.style.width = '1px';
   const root = host.attachShadow({ mode: 'open' });
   const hud = h('div', 'hud');
   const tipEl = h('div', 'tip');
@@ -1956,6 +1963,21 @@ function createControlPanel() {
   };
   document.addEventListener('click', () => { startTrack(); scheduleAvoid(); }, { capture: true, signal });
   document.addEventListener('transitionend', scheduleAvoid, { capture: true, signal });
+  // Site tooltips (e.g. the right toolbar's "Collapse" label) open to the left of the toolbar and can land under the HUD.
+  // While the cursor is on the strip beside the HUD (that toolbar), fade the HUD out; it returns when the cursor leaves.
+  let ghostRaf = 0, mx = 0, my = 0;
+  const syncGhost = () => {
+    ghostRaf = 0;
+    // not while a big site panel (missions / alerts drawer) is open: the HUD already sits beside it and the cursor is meant to be there
+    if (isDragging || settings.hudSide !== 'right' || panelR > 0) { hud.classList.remove('ghost'); return; }
+    const r = hud.getBoundingClientRect();
+    hud.classList.toggle('ghost', mx > r.right + 4 && my > r.top - 50 && my < r.bottom + 50);
+  };
+  document.addEventListener('mousemove', (e) => {
+    mx = e.clientX; my = e.clientY;
+    if (!ghostRaf) ghostRaf = requestAnimationFrame(syncGhost);
+  }, { passive: true, signal });
+  document.documentElement.addEventListener('mouseleave', () => hud.classList.remove('ghost'), { signal });
   const siteTimer = setInterval(avoidSiteUI, 900);
   signal.addEventListener('abort', () => clearInterval(siteTimer));
   window.addEventListener('resize', avoidSiteUI, { signal });
@@ -2190,7 +2212,7 @@ if (document.readyState === 'loading') {
 // The site shows the score from a socket that can be blocked on some networks, so it never updates by itself.
 // While a match page is open, poll the same API the page uses and write the live score into the header and the map card.
 (function liveScoreSync() {
-  const POLL_MS = 10000;
+  const POLL_MS = 5000;
   let busy = false;
   let lastSig = '';
   let warned = false;
