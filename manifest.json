@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FPSChallenge Fast Auto-Queue & Ready",
-  "version": "3.1",
+  "version": "4",
   "description": "Instantly clicks Play and Ready-Up on FPSChallenge.",
   "permissions": ["storage"],
   "content_scripts": [
