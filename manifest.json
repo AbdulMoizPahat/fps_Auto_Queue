@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FPSChallenge Fast Auto-Queue & Ready",
-  "version": "4",
-  "description": "Instantly clicks Play and Ready-Up on FPSChallenge.",
+  "version": "5",
+  "description": "Auto-clicks Play and Ready Up on FPSChallenge, with a floating eye HUD and live match score sync.",
   "permissions": ["storage"],
   "content_scripts": [
     {
