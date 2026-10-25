@@ -12,6 +12,7 @@ const DEFAULTS = {
   skin: 'liquid',     // HUD look: 'glass' | 'carbon' | 'neon' | 'liquid' | 'holo'
   effects: 'full',    // 'full' | 'lite' (lite = no blur/grain/heavy animations)
   ambient: true,      // soft glow in the eye's colour on the page edge next to the HUD
+  score: true,        // live score sync on match pages
   hintsShown: 0,      // times the "hold the eye for settings" hint has shown (stops after 3)
 };
 
@@ -189,7 +190,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
 
 /* sentinel eye: closed while paused, opens when the bot runs, pupil follows the cursor */
-.lid{transform-box:fill-box;transform-origin:center;transform:scaleY(var(--open));transition:transform .45s ${SPRING_SOFT}}
+.lid{transform-box:fill-box;transform-origin:center;transform:scaleY(var(--open));transition:transform .45s ${SPRING_SOFT},translate .14s ease-out}
 .blink{transform-box:fill-box;transform-origin:center}
 .sclera{fill:rgba(255,255,255,.07);stroke:var(--tone);stroke-width:1.3;vector-effect:non-scaling-stroke;transition:stroke .3s ease}
 .pgroup{transition:transform .14s ease-out}
@@ -305,7 +306,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud[data-skin=neon]{--ac:var(--tone)}
 
 /* round 5 */
-.halo{transform-box:fill-box;transform-origin:center;transition:stroke .3s ease,opacity .3s ease,transform .3s ease}
+.halo{transform-box:fill-box;transform-origin:center;transition:stroke .3s ease,opacity .3s ease,transform .3s ease,translate .14s ease-out}
 .hud:hover .halo{opacity:.7;transform:scale(1.25)}
 .hud[data-skin=carbon] .stext{font-weight:900;letter-spacing:.06em}
 .hud[data-skin=neon] .stext{letter-spacing:.2em;text-shadow:0 0 8px color-mix(in srgb,var(--tone) 70%,transparent)}
@@ -378,7 +379,14 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud[data-eye=droop] .sclera,.hud[data-eye=droop] #aqeye path{d:path('M8.5 15.4Q14 11.2 19.5 15.4Q14 17.6 8.5 15.4Z')}
 .hud[data-eye=happy] .sclera,.hud[data-eye=happy] #aqeye path{d:path('M8.5 15.6Q14 8.2 19.5 15.6Q14 12.4 8.5 15.6Z')}
 .hud[data-eye=wide] .sclera,.hud[data-eye=wide] #aqeye path{d:path('M7.4 14Q14 6.2 20.6 14Q14 21.8 7.4 14Z')}
+/* faces for the quiet states: reading squint (play hub), content smile (finished), scanning (veto / pick / vote), looking away (other tab) */
+.hud[data-eye=read] .sclera,.hud[data-eye=read] #aqeye path{d:path('M8.5 14Q14 11.6 19.5 14Q14 16.4 8.5 14Z')}
+.hud[data-eye=content] .sclera,.hud[data-eye=content] #aqeye path{d:path('M8.5 15Q14 10 19.5 15Q14 13.2 8.5 15Z')}
+.hud[data-eye=scan] .sclera,.hud[data-eye=scan] #aqeye path{d:path('M8 14Q14 7.4 20 14Q14 20.6 8 14Z')}
+.hud[data-eye=away]{--open:.75}
+.hud[data-eye=away] .pgroup{transform:translate(2.3px,-.9px)!important}
 .hud[data-eye=radar] .pupil{animation:aq-radar 2.6s ease-in-out infinite}
+.hud[data-eye=scan] .pupil{animation:aq-radar 1.3s ease-in-out infinite}
 @keyframes aq-radar{0%,100%{translate:-2.7px 0}50%{translate:2.7px 0}}
 .hud.lite .pupil{animation:none!important}
 
@@ -394,6 +402,9 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .rb:hover{background:color-mix(in srgb,var(--ac) 30%,rgba(15,23,42,.96));border-color:var(--ac);color:var(--ac)}
 .rb.on{color:#4ade80;border-color:rgba(74,222,128,.65);background:rgba(34,197,94,.26)}
 .rb.off{color:#f87171;border-color:rgba(248,113,113,.6);background:rgba(239,68,68,.24)}
+/* weapon wheel: while you hold and flick, the icon you are pointing at lights up and grows */
+.hud .rb.aim{background:color-mix(in srgb,var(--ac) 30%,rgba(15,23,42,.96));border-color:var(--ac);color:var(--ac)}
+.hud.rad-open .rb.aim{scale:1.2;transition-delay:0s}
 .hud.rad-open .status,.hud.rad-open .hx{opacity:.12;pointer-events:none}
 .status,.hx{transition:opacity .2s ease}
 
@@ -478,6 +489,15 @@ button.shead:hover{color:#fff}
 .hud[data-skin=minimal].drag{box-shadow:0 10px 26px rgba(0,0,0,.6)}
 .hud.lite[data-skin=minimal]{background:#0f1319!important}
 
+/* sleeping orb: little z's drift up off the eye while the bot is paused */
+.zzz{display:none;position:absolute;right:14px;top:12px;z-index:2;pointer-events:none;font:800 9px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--tone)}
+.hud.orb .zzz{display:block}
+.zzz i{position:absolute;left:0;top:0;font-style:normal;opacity:0;animation:aq-z 3.6s ease-in infinite}
+.zzz i:nth-child(2){animation-delay:1.2s}
+.zzz i:nth-child(3){animation-delay:2.4s}
+@keyframes aq-z{0%{opacity:0;transform:translate(0,6px) scale(.6)}25%{opacity:.85}100%{opacity:0;transform:translate(6px,-10px) scale(1.1)}}
+.hud.lite .zzz{display:none!important}
+
 /* native squircle corners (Chromium 139+) on the small controls; the big glass panel stays a plain rounded rect (faster to paint) */
 @supports (corner-shape:squircle){
   .chip,.reset,.seg{corner-shape:squircle}
@@ -521,6 +541,7 @@ function loadSettings(callback) {
       if (!SKINS.includes(settings.skin)) settings.skin = DEFAULTS.skin;
       if (settings.effects !== 'lite') settings.effects = 'full';
       settings.ambient = settings.ambient !== false;
+      settings.score = settings.score !== false;
       if (!Number.isFinite(settings.hintsShown)) settings.hintsShown = 0;
       isAutoReadyEnabled = settings.autoReady;
       clickIntervalMs = settings.delay;
@@ -907,8 +928,9 @@ function createControlPanel() {
   // --- Header: the eye + status ---
   const header = h('div', 'hdr', { tip: 'Drag to move, double-click to reset position' });
 
-  const ring = h('span', 'ring', { tip: 'Tap: start / stop (Alt+Q) · Hold or right-click: quick settings · Middle-click: Auto-Ready' });
+  const ring = h('span', 'ring', { tip: 'Tap: start / stop (Alt+Q) · Hold, flick, release: quick settings · Middle-click: Auto-Ready' });
   let longPressed = false, pressTimer = null, pressAt = null, radialOpen = false, radBtns = null;
+  let wheelHeld = false; // true from the moment a hold opens the quick-settings ring until you let go (weapon wheel)
   let holdAnim = null, arcAnim = null;
   const cancelPress = () => {
     clearTimeout(pressTimer);
@@ -923,6 +945,7 @@ function createControlPanel() {
     if (!reduceMotion && holdArc) arcAnim = holdArc.animate([{ strokeDashoffset: 100, opacity: 1 }, { strokeDashoffset: 0, opacity: 1 }], { duration: 480, easing: 'linear', fill: 'forwards' }); // a thin arc fills around the eye
     pressTimer = setTimeout(() => {
       longPressed = true;
+      wheelHeld = true;
       if (holdAnim) { holdAnim.cancel(); holdAnim = null; }
       if (arcAnim) { arcAnim.cancel(); arcAnim = null; }
       if (!reduceMotion) ring.animate([{ scale: 0.88 }, { scale: 1 }], { duration: 320, easing: SPRING });
@@ -939,6 +962,7 @@ function createControlPanel() {
     if (e.target.closest('.rb')) return;               // radial buttons handle themselves
     if (performance.now() - dragEndAt < 250) return;   // that click was the end of a drag
     if (longPressed) { longPressed = false; return; }  // the click that ends a long-press
+    if (e.detail === 3) { eyeRoll(); return; }         // triple-click: the eye rolls (the first two clicks cancel each other out)
     if (radialOpen) { closeRadial(); return; }
     toggleBot();
   });
@@ -956,6 +980,8 @@ function createControlPanel() {
   const blinkEl = ring.querySelector('.blink');
   const ringPing = ring.querySelector('.ping');
   const holdArc = ring.querySelector('.holdarc');
+  const lidEl = ring.querySelector('.lid');
+  const haloEl = ring.querySelector('.halo');
 
   const statusWrap = h('div', 'status');
   const statusIcon = makeStatusIcon(12);
@@ -989,20 +1015,92 @@ function createControlPanel() {
   meta.append(arTag, hdrTimer, wv);
   header.append(ring, statusWrap, meta);
 
-  // --- Sentinel eye: pupil follows the cursor, blinks now and then ---
+  // --- Sentinel eye: pupil follows the cursor (with a little depth), blinks now and then ---
   let eyeAt = 0, eyeRect = null, eyeRectAt = 0, eyeX = 0, eyeY = 0;
-  window.addEventListener('pointermove', (e) => {
-    if (reduceMotion || !isBotEnabled || hud.dataset.eye === 'radar' || e.timeStamp - eyeAt < 40) return;
-    eyeAt = e.timeStamp;
-    if (!eyeRect || e.timeStamp - eyeRectAt > 400) { eyeRect = ring.getBoundingClientRect(); eyeRectAt = e.timeStamp; }
-    const r = eyeRect;
-    const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+  const scripted = () => /^(radar|scan|away)$/.test(hud.dataset.eye); // faces that animate the pupil themselves
+  const gazing = () => isBotEnabled && !reduceMotion && currentStatus.text === 'READY UP (MANUAL)';
+
+  // Point the pupil at (x, y); the eye shape and halo drift by smaller amounts, so the eye reads as 3D
+  function aim(x, y, r) {
+    const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
     const d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 160);
     const px = Math.round((dx / d) * 2.4 * k * 4) / 4, py = Math.round((dy / d) * 1.1 * k * 4) / 4;
     if (px === eyeX && py === eyeY) return;
     eyeX = px; eyeY = py;
     pupilGroup.style.transform = `translate(${px}px, ${py}px)`;
+    lidEl.style.translate = `${px * 0.3}px ${py * 0.3}px`;
+    haloEl.style.translate = `${-px * 0.25}px ${-py * 0.25}px`;
+  }
+
+  function resetEye() {
+    pupilGroup.style.transform = '';
+    lidEl.style.translate = '';
+    haloEl.style.translate = '';
+    eyeX = eyeY = 0;
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    if (reduceMotion || !isBotEnabled || scripted() || gazing() || e.timeStamp - eyeAt < 40) return;
+    eyeAt = e.timeStamp;
+    if (!eyeRect || e.timeStamp - eyeRectAt > 400) { eyeRect = ring.getBoundingClientRect(); eyeRectAt = e.timeStamp; }
+    aim(e.clientX, e.clientY, eyeRect);
   }, { signal });
+
+  // READY UP (MANUAL): the pupil looks at the site's real Ready Up button
+  let gazeTimer = null;
+  function syncGaze() {
+    const on = gazing();
+    if (on && !gazeTimer) {
+      const look = () => {
+        const b = findReadyButton();
+        if (!b) return;
+        const q = b.getBoundingClientRect();
+        aim(q.left + q.width / 2, q.top + q.height / 2, ring.getBoundingClientRect());
+      };
+      look();
+      gazeTimer = setInterval(look, 250);
+    } else if (!on && gazeTimer) {
+      clearInterval(gazeTimer);
+      gazeTimer = null;
+      resetEye();
+    }
+  }
+
+  // The longer you sit IN QUEUE, the more the lid droops (down to about half open over 10 minutes); a match snaps it wide awake
+  let queueSince = 0, lastOpen = '';
+  function syncDroop() {
+    let v = '';
+    if (isBotEnabled && currentStatus.text === 'IN QUEUE') {
+      if (!queueSince) queueSince = Date.now();
+      v = Math.max(0.55, 1 - ((Date.now() - queueSince) / 600000) * 0.45).toFixed(2);
+    } else {
+      queueSince = 0;
+    }
+    if (v === lastOpen) return;
+    lastOpen = v;
+    if (v) hud.style.setProperty('--open', v); else hud.style.removeProperty('--open');
+  }
+
+  // Pupil swells with a flash of white when Ready Up shows / is clicked
+  function dilate() {
+    if (reduceMotion) return;
+    pulseDot.animate(
+      [{ transform: 'scale(1)' }, { transform: 'scale(1.8)', fill: '#fff', offset: 0.3 }, { transform: 'scale(1)' }],
+      { duration: 520, easing: 'ease-out', composite: 'add' }
+    );
+  }
+
+  // Easter egg: triple-click the eye and the pupil rolls a full circle
+  function eyeRoll() {
+    if (reduceMotion) return;
+    pupilGroup.animate(
+      Array.from({ length: 9 }, (_, i) => {
+        const a = (i / 8) * 2 * Math.PI;
+        return { transform: `translate(${(Math.cos(a) * 3).toFixed(2)}px, ${(Math.sin(a) * 1.4).toFixed(2)}px)` };
+      }),
+      { duration: 800, easing: 'ease-in-out' }
+    );
+  }
 
   let blinkTimer = null;
   function scheduleBlink() {
@@ -1052,6 +1150,7 @@ function createControlPanel() {
 
   window.addEventListener('mousemove', (e) => {
     if (pending) {
+      if (wheelHeld) { pending = null; return; } // flicking the weapon wheel, not dragging the HUD
       if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) < 4) return;
       beginDrag(pending);
       pending = null;
@@ -1154,7 +1253,7 @@ function createControlPanel() {
     hintTimer = setTimeout(() => {
       if (collapsed() || radialOpen || isDragging || tipTarget) return;
       saveSettings({ hintsShown: settings.hintsShown + 1 });
-      flashTip(ring, 'Hold the eye for quick settings', 3400);
+      flashTip(ring, 'Hold the eye, flick to an icon', 3400);
     }, 700);
   }
 
@@ -1310,6 +1409,12 @@ function createControlPanel() {
     hud.animate([{ translate: '0px' }, { translate: '-6px' }, { translate: '5px' }, { translate: '-3px' }, { translate: '2px' }, { translate: '0px' }], { duration: 380, easing: 'ease-out' });
   }
 
+  // A round was scored: one gold pass of light around the ring plus a ping from the eye
+  function scored() {
+    sweep('#facc15');
+    if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
+  }
+
   // Manual ready-up: the HUD hops gently every 2s until you click Ready Up
   let nudgeTimer = null;
   function hop() {
@@ -1355,6 +1460,10 @@ function createControlPanel() {
     if (t === 'IN QUEUE') return 'radar';
     if (/READY UP/.test(t)) return 'wide';
     if (/READIED/.test(t)) return 'happy';
+    if (t === 'PLAY HUB') return 'read';
+    if (t === 'ACTIVE ELSEWHERE') return 'away';
+    if (/VETO|PICKING|SERVER/.test(t)) return 'scan';
+    if (t === 'MATCH FINISHED') return 'content';
     return 'idle';
   }
 
@@ -1370,12 +1479,14 @@ function createControlPanel() {
     const eye = eyeState();
     if (hud.dataset.eye !== eye) {
       hud.dataset.eye = eye;
-      if (eye === 'radar' || eye === 'sleep') pupilGroup.style.transform = '';
+      if (/^(radar|sleep|scan|away)$/.test(eye)) resetEye();
       eyeX = eyeY = 0;
     }
+    syncDroop();
     syncAmbient();
     syncOrbit();
     syncNudge();
+    syncGaze();
     statusText.innerText = label;
     renderSub();
     statusWrap.dataset.tip = currentStatus.text;
@@ -1388,6 +1499,7 @@ function createControlPanel() {
       if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
       if (!/PAUSED|STANDBY/.test(currentStatus.text)) sweep(tone);
       if (currentStatus.text === 'IN QUEUE' && !reduceMotion) ring.animate([{ transform: 'scale(1)' }, { transform: 'scale(.72)', offset: 0.35 }, { transform: 'scale(1.1)', offset: 0.7 }, { transform: 'scale(1)' }], { duration: 480, easing: 'ease-out' });
+      if (/READY UP|READIED/.test(currentStatus.text)) dilate();
     }
     if (!traceRaf) drawTrace();
     islandSync();
@@ -1458,6 +1570,7 @@ function createControlPanel() {
   }
 
   function renderTimer(force) {
+    syncDroop();
     let text = null;
     let urgent = false;
     let lit = 0;
@@ -1643,7 +1756,16 @@ function createControlPanel() {
     },
     DEFAULTS.ambient
   );
-  const allRows = [sizeSeg, speedSeg, timeoutSeg, skinSeg, effectsSeg, ambientSeg];
+
+  const scoreSeg = makeRow('SCORE', 'Live score sync: fills in the match score when the site\u2019s own updates are blocked',
+    [{ value: true, text: 'On' }, { value: false, text: 'Off' }],
+    (v) => {
+      saveSettings({ score: v });
+      scoreSeg.setActive(v);
+    },
+    DEFAULTS.score
+  );
+  const allRows = [sizeSeg, speedSeg, timeoutSeg, scoreSeg, skinSeg, effectsSeg, ambientSeg];
 
   // --- Radial quick settings around the eye: hold it or right-click it ---
   const SKIN_NAMES = { glass: 'Glass', carbon: 'Carbon', neon: 'Neon', liquid: 'Liquid', holo: 'Holo', minimal: 'Flat' };
@@ -1714,9 +1836,38 @@ function createControlPanel() {
     if (e.key === 'Escape') closeRadial();
   }, { signal });
 
-  const resetSeg = makeAction('RESET', 'Restore size, speed, timeout, Auto-Ready, skin, effects, ambient and position to defaults', '', () => {
+  // Weapon wheel: hold the eye, flick toward an icon (it lights up), release to apply it.
+  // Releasing near the eye or straight up (no icon there) just leaves the ring open like before.
+  function wheelIndex(x, y) {
+    const r = ring.getBoundingClientRect();
+    const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
+    if (Math.hypot(dx, dy) < r.width * 0.3) return -1;
+    const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+    let best = -1, bd = 40;
+    RADIAL_ANGLES.forEach((t, i) => {
+      const d = Math.abs(((a - t + 540) % 360) - 180);
+      if (d < bd) { bd = d; best = i; }
+    });
+    return best;
+  }
+  window.addEventListener('pointermove', (e) => {
+    if (!wheelHeld || !radBtns) return;
+    const i = wheelIndex(e.clientX, e.clientY);
+    radBtns.forEach((b, j) => b.classList.toggle('aim', j === i));
+  }, { signal });
+  window.addEventListener('pointerup', (e) => {
+    if (!wheelHeld) return;
+    wheelHeld = false;
+    radBtns.forEach((b) => b.classList.remove('aim'));
+    const i = wheelIndex(e.clientX, e.clientY);
+    if (i < 0) return;
+    radBtns[i].click();
+    if (i < radBtns.length - 1) setTimeout(closeRadial, 900); // let the toast show, then fold the ring (the gear closes itself)
+  }, { signal });
+
+  const resetSeg = makeAction('RESET', 'Restore size, speed, timeout, score sync, Auto-Ready, skin, effects, ambient and position to defaults', '', () => {
     const patch = {};
-    ['autoReady', 'delay', 'size', 'hudSide', 'joinTimeoutMin', 'skin', 'effects', 'ambient']
+    ['autoReady', 'delay', 'size', 'hudSide', 'joinTimeoutMin', 'skin', 'effects', 'ambient', 'score']
       .forEach((k) => { patch[k] = DEFAULTS[k]; });
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
@@ -1742,7 +1893,7 @@ function createControlPanel() {
     e.stopPropagation();
     setLook(!look.classList.contains('open'));
   });
-  pin.append(h('div', 'shead', { textContent: 'BOT' }), speedSeg.row, timeoutSeg.row, lookTog, look);
+  pin.append(h('div', 'shead', { textContent: 'BOT' }), speedSeg.row, timeoutSeg.row, scoreSeg.row, lookTog, look);
   const acts = h('div', 'acts');
   acts.appendChild(resetSeg.row);
   pin.appendChild(acts);
@@ -1781,6 +1932,7 @@ function createControlPanel() {
     clearTimeout(avoidTimer);
     clearTimeout(hintTimer);
     clearInterval(nudgeTimer);
+    clearInterval(gazeTimer);
     if (pulseAnim) pulseAnim.cancel();
   });
 
@@ -1788,7 +1940,9 @@ function createControlPanel() {
   bin.append(row, panel);
   const inner = h('div', 'inner');
   inner.append(header, body, h('div', 'edge'), trace);
-  hud.append(inner);
+  const zzz = h('div', 'zzz');
+  zzz.innerHTML = '<i>z</i><i>z</i><i>Z</i>';
+  hud.append(inner, zzz);
 
   // Apply saved state, then dock to corner
   applyEffects();
@@ -1804,6 +1958,7 @@ function createControlPanel() {
   skinSeg.setActive(settings.skin);
   effectsSeg.setActive(settings.effects);
   ambientSeg.setActive(settings.ambient);
+  scoreSeg.setActive(settings.score);
   updateActiveSpeed(clickIntervalMs, false);
   renderToggleState();
   fitWidth(true);
@@ -1823,12 +1978,13 @@ function createControlPanel() {
     skinSeg.setActive(settings.skin);
     effectsSeg.setActive(settings.effects);
     ambientSeg.setActive(settings.ambient);
+    scoreSeg.setActive(settings.score);
     refreshRadial();
     syncAmbient();
     islandSync();
   }
   function sleep() { islandSync(); }
-  hudApi = { renderStatus, renderTimer, refresh, shake, blip, sleep };
+  hudApi = { renderStatus, renderTimer, refresh, shake, blip, sleep, scored };
 
   if (!reduceMotion) {
     const k = SIZE_SCALE[settings.size] || 1;
@@ -2211,10 +2367,13 @@ if (document.readyState === 'loading') {
 // --- Live score sync (match pages) ---
 // The site shows the score from a socket that can be blocked on some networks, so it never updates by itself.
 // While a match page is open, poll the same API the page uses and write the live score into the header and the map card.
+// Turn it off with the SCORE row in the HUD settings.
 (function liveScoreSync() {
   const POLL_MS = 5000;
   let busy = false;
   let lastSig = '';
+  let lastId = null;
+  let prevLive = null;   // the live map's score at the previous poll, to see which side just scored
   let warned = false;
 
   const matchId = () => (location.pathname.match(/^\/match\/(\d+)/) || [])[1] || null;
@@ -2248,8 +2407,15 @@ if (document.readyState === 'loading') {
     if (node.nodeValue.trim() !== v) node.nodeValue = v;
   }
 
+  // A number that just changed glows gold for a moment
+  function flashNode(node) {
+    const el = node && node.parentElement;
+    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    el.animate([{ color: '#facc15', textShadow: '0 0 12px #facc15' }, {}], { duration: 900, easing: 'ease-out' });
+  }
+
   // The big header score: the two number nodes with the largest font (the small ones are Elo gain/loss)
-  function updateHeader(first, second) {
+  function updateHeader(first, second, flashFirst, flashSecond) {
     const start = textNodes(document.body).find((n) => n.nodeValue.toLowerCase().includes('start date'));
     const header = start && climb(start, 2);
     if (!header) return null;
@@ -2260,6 +2426,8 @@ if (document.readyState === 'loading') {
     if (big.length < 2) return header;
     setText(big[0], first);
     setText(big[1], second);
+    if (flashFirst) flashNode(big[0]);
+    if (flashSecond) flashNode(big[1]);
     return header;
   }
 
@@ -2280,7 +2448,8 @@ if (document.readyState === 'loading') {
 
   async function sync() {
     const id = matchId();
-    if (busy || document.hidden || !id) return;
+    if (busy || document.hidden || !id || !settings.score) return;
+    if (id !== lastId) { lastId = id; lastSig = ''; prevLive = null; } // new match: the first read is not a score change
     busy = true;
     try {
       const res = await fetch(`/api/v1/match-detail/${id}/overview`, {
@@ -2301,11 +2470,18 @@ if (document.readyState === 'loading') {
       const live = scored.find((m) => !m.isFinished) || scored[scored.length - 1];
 
       const sig = scored.map((m) => `${m.id}:${m.firstScore}-${m.secondScore}`).join('|');
-      const header = updateHeader(live.firstScore, live.secondScore);
+      const moved = lastSig !== '' && sig !== lastSig;
+      const header = updateHeader(
+        live.firstScore, live.secondScore,
+        moved && prevLive && prevLive.a !== live.firstScore,
+        moved && prevLive && prevLive.b !== live.secondScore
+      );
       for (const m of scored) updateMapCard(m.map.name, m.firstScore, m.secondScore, header);
+      prevLive = { a: live.firstScore, b: live.secondScore };
       if (sig !== lastSig) {
         lastSig = sig;
         console.log(`[AutoQueue] Score updated: ${live.firstScore} : ${live.secondScore}`);
+        if (moved && hudApi) hudApi.scored();
       }
     } catch (err) {
       if (!warned) { warned = true; console.warn('[AutoQueue] Score sync problem:', err.message); }
