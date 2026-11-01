@@ -53,7 +53,7 @@ let isAutoReadyEnabled = DEFAULTS.autoReady;
 const CLICK_MS = 250;   // fixed gap between Play clicks (350 was too slow to get into the queue)
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
-const REQUEUE_MS = 10000;  // the site shows a Play button for a few seconds after someone fails to ready up: no Play clicks for this long
+const REQUEUE_MS = 20000; // the site shows a Play button for 10-15s after someone fails to ready up: no Play clicks for this long
 let placedSeen = false;   // the "placed back in the queue" toast was showing on the previous tick
 let requeueUntil = 0;     // no Play clicks before this time
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
@@ -1812,7 +1812,7 @@ function detectMatchPhase(text) {
 // innerText forces layout, so cache what we read from it; the observer marks it stale on any page change
 let domDirty = true;
 let pageSnapAt = 0;
-let pageSnap = { bans: 0, left: false, cancel: false, placed: false, phase: 'IN MATCH' };
+let pageSnap = { bans: 0, left: false, cancel: false, placed: false, found: false, cancelled: false, phase: 'IN MATCH' };
 function pageSnapshot() {
   const now = Date.now();
   if ((domDirty && now - pageSnapAt > 250) || now - pageSnapAt > 700) {
@@ -1824,6 +1824,8 @@ function pageSnapshot() {
       bans: text.toLowerCase().split(BAN_PHRASE).length - 1,
       left: text.includes('You have left the queue'),
       cancel: (area === document.body ? text : area.innerText).includes('Cancel Search'),
+      found: /matchmaking\s*game found/i.test(text),            // the Game Found modal is open
+      cancelled: /match cancelled|not all players readied up/i.test(text), // ...and it says the match was cancelled
       placed: /placed back in the queue/i.test(text),   // the toast: "Somebody didn't ready up in time ... You have been placed back in the queue."
       phase: detectMatchPhase(text)
     };
@@ -1886,6 +1888,13 @@ function runTick() {
     } else {
       updateHUDStatus('WAITING ON PLAYERS');
     }
+    return;
+  }
+
+  // Game Found modal with no Ready Up button: you already readied and the others are still deciding (the site keeps "Cancel Search" behind it)
+  if (snap.found && !snap.cancelled) {
+    joinDeadline = null;
+    updateHUDStatus('WAITING ON PLAYERS');
     return;
   }
 
