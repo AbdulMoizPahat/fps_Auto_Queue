@@ -53,7 +53,7 @@ let isAutoReadyEnabled = DEFAULTS.autoReady;
 const CLICK_MS = 250;   // fixed gap between Play clicks (350 was too slow to get into the queue)
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
-const REQUEUE_MS = 20000; // the site shows a Play button for 10-15s after someone fails to ready up: no Play clicks for this long
+const REQUEUE_MS = 30000; // no Play clicks for this long after someone fails to ready up (site shows Play again after ~10-15s; 45000 if still clicking too early)
 let placedSeen = false;   // the "placed back in the queue" toast was showing on the previous tick
 let requeueUntil = 0;     // no Play clicks before this time
 let joinDeadline = null;  // timestamp when the join timeout stops the bot
@@ -88,7 +88,7 @@ const STATES = {
   'PAUSED': { color: STATE.paused, sub: 'Tap to start · hold for settings' },
   'STANDBY': { color: STATE.standby, sub: 'Waiting for the Play button', fast: true },
   'JOINING QUEUE...': { color: STATE.joining, label: 'JOINING...', glyph: 'spin', fast: true, sub: 'Clicking Play for you' },
-  'REQUEUEING': { color: STATE.queue, eye: 'radar', fast: true, sub: 'Somebody did not ready up · back in queue shortly' },
+  'REQUEUEING': { color: STATE.queue, eye: 'radar', fast: true, sub: 'Somebody did not ready up · Play is held until the timer ends' },
   'IN QUEUE': { color: STATE.queue, eye: 'radar', sub: () => (isAutoReadyEnabled ? 'Searching · auto-ready is on' : 'Searching · you press Ready') },
   'READY UP (MANUAL)': { color: STATE.joining, label: 'READY UP!', eye: 'wide', fast: true, sub: 'Click Ready Up yourself' },
   'READIED UP': { color: STATE.readied, eye: 'happy', glyph: '✓', fast: true, sub: 'Ready clicked for you' },
@@ -480,10 +480,24 @@ function h(tag, cls, props) {
 }
 
 // --- Storage (chrome.storage.local) ---
+// The bot's on/off state stays in local storage (per browser). Every other setting syncs across Chrome profiles.
+const LOCAL_ONLY = ['enabled'];
+let syncPending = {}, syncTimer = null;
+
 function saveSettings(patch) {
   Object.assign(settings, patch);
   try {
-    chrome.storage.local.set(patch);
+    const localPatch = {}, syncPatch = {};
+    for (const [k, v] of Object.entries(patch)) (LOCAL_ONLY.includes(k) ? localPatch : syncPatch)[k] = v;
+    if (Object.keys(localPatch).length) chrome.storage.local.set(localPatch);
+    // batch rapid changes (slider flicks) into one sync write: sync allows only ~120 writes per minute
+    Object.assign(syncPending, syncPatch);
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      const out = syncPending;
+      syncPending = {};
+      try { chrome.storage.sync.set(out); } catch (err) { console.warn('[AutoQueue] Could not sync settings:', err.message); }
+    }, 300);
   } catch (err) {
     console.warn('[AutoQueue] Could not save settings:', err.message);
   }
@@ -491,21 +505,25 @@ function saveSettings(patch) {
 
 function loadSettings(callback) {
   try {
-    chrome.storage.local.get(DEFAULTS, (res) => {
-      settings = { ...DEFAULTS, ...res };
-      if (!SIZE_SCALE[settings.size]) settings.size = 'S';
-      if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = DEFAULTS.joinTimeoutMin;
-      if (!SKINS.includes(settings.skin)) settings.skin = DEFAULTS.skin;
-      if (settings.effects !== 'lite') settings.effects = 'full';
-      delete settings.ambient; // ambient light was removed
-      settings.score = settings.score !== false;
-      settings.welcomed = settings.welcomed === true;
-      isAutoReadyEnabled = settings.autoReady;
-      isBotEnabled = settings.enabled === true;
-      currentStatus = isBotEnabled
-        ? { text: 'STANDBY', color: STATE.standby }
-        : { text: 'PAUSED', color: STATE.paused };
-      callback();
+    chrome.storage.local.get(null, (local) => {
+      chrome.storage.sync.get(null, (synced) => {
+        // local is read first so existing users keep their settings; anything already synced wins
+        const pick = (src) => Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !LOCAL_ONLY.includes(k) && k in src).map((k) => [k, src[k]]));
+        settings = { ...DEFAULTS, ...pick(local), ...pick(synced), enabled: local.enabled ?? DEFAULTS.enabled };
+        if (!SIZE_SCALE[settings.size]) settings.size = 'S';
+        if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = DEFAULTS.joinTimeoutMin;
+        if (!SKINS.includes(settings.skin)) settings.skin = DEFAULTS.skin;
+        if (settings.effects !== 'lite') settings.effects = 'full';
+        delete settings.ambient; // ambient light was removed
+        settings.score = settings.score !== false;
+        settings.welcomed = settings.welcomed === true;
+        isAutoReadyEnabled = settings.autoReady;
+        isBotEnabled = settings.enabled === true;
+        currentStatus = isBotEnabled
+          ? { text: 'STANDBY', color: STATE.standby }
+          : { text: 'PAUSED', color: STATE.paused };
+        callback();
+      });
     });
   } catch (err) {
     console.warn('[AutoQueue] Storage unavailable, using defaults:', err.message);
@@ -799,6 +817,15 @@ function createControlPanel() {
   });
   hud.addEventListener('mouseleave', hideTip);
   hud.addEventListener('mousedown', hideTip);
+  // keyboard parity: tabbing onto a wheel icon shows the same tooltip hovering it would
+  hud.addEventListener('focusin', (e) => {
+    const t = e.target.closest('.rb, .sb');
+    if (!t || !radialOpen || !t.matches(':focus-visible')) return;
+    hideTip();
+    tipTarget = t;
+    showTip(t);
+  });
+  hud.addEventListener('focusout', hideTip);
 
   function makeStatusIcon(size) {
     const el = h('span');
@@ -877,7 +904,8 @@ function createControlPanel() {
   // --- Header: the eye + status ---
   const header = h('div', 'hdr');
 
-  const ring = h('span', 'ring', { tip: 'Tap: start / stop · Hold: settings' });
+  const RING_TIP = 'Tap: start / stop · Hold: settings';
+  const ring = h('span', 'ring', { tip: RING_TIP });
   // Keyboard: the eye is a focusable button. Tab to it, Enter or Space starts / stops, Shift+Enter opens the quick-settings ring
   ring.tabIndex = 0;
   ring.setAttribute('role', 'button');
@@ -1137,6 +1165,8 @@ function createControlPanel() {
     if (typeof s === 'function') s = s();
     statusSub.textContent = s;
     statusWrap.dataset.tip = `${currentStatus.text} \u00b7 ${statusSub.textContent}`; // the plain-English line is the pill's tooltip
+    // an auto-pause folds into the orb after 5s and the orb hides the status text: the eye's own tooltip keeps the reason
+    ring.dataset.tip = /\(PAUSED\)$/.test(currentStatus.text) ? `${currentStatus.text} \u00b7 ${statusSub.textContent} \u00b7 Tap to start again` : RING_TIP;
   }
 
   // The eye's face for the current state
@@ -1205,6 +1235,7 @@ function createControlPanel() {
   let lastTimerKey = null;
   let lastRingKey = '';
   let lastLit = 0;
+  let lastHold = false; // the previous ring state was the re-queue fill (it must not "pop" like a drain when it ends)
 
   const popTick = (t, delay) => t.animate(
     [{ stroke: '#fff', strokeWidth: TICK_W + 1.5, filter: 'drop-shadow(0 0 4px #fff)' }, { stroke: 'rgba(255,255,255,.14)', strokeWidth: TICK_W, filter: 'none' }],
@@ -1233,7 +1264,16 @@ function createControlPanel() {
     let urgent = false;
     let lit = 0;
     let frac = 1;
-    if (joinDeadline !== null) {
+    let hold = false; // the calm re-queue wait: the ring fills instead of draining and the urgent final-10s digit stays out of it
+    if (currentStatus.text === 'REQUEUEING' && requeueUntil > Date.now()) {
+      // re-queue hold: counts down the wait before Play is clicked again; the ring fills as the wait passes
+      const ms = requeueUntil - Date.now();
+      secs = Math.max(0, Math.ceil(ms / 1000));
+      text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      lit = Math.ceil(Math.max(0, Math.min(1, 1 - ms / REQUEUE_MS)) * TICKS);
+      frac = 1; // queue colour, not the join-timeout urgency colours
+      hold = true;
+    } else if (joinDeadline !== null) {
       const ms = joinDeadline - Date.now();
       secs = Math.max(0, Math.ceil(ms / 1000));
       text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
@@ -1244,7 +1284,7 @@ function createControlPanel() {
     const slow = manualSince > 0 && Date.now() - manualSince > 20000;
     if (slow !== slowReady) { slowReady = slow; setTone(currentTone()); }
     // (the countdown ring and digit below carry the urgency)
-    syncCount(secs !== null && secs > 0 && secs <= 10 ? secs : 0);
+    syncCount(!hold && secs !== null && secs > 0 && secs <= 10 ? secs : 0);
     // sky -> amber -> red as the join timeout drains
     const ringColor = urgent ? STATE.off
       : frac > 0.5 ? STATE.queue
@@ -1254,10 +1294,11 @@ function createControlPanel() {
     if (ringKey !== lastRingKey) {
       lastRingKey = ringKey;
       ring.style.setProperty('--rc', ringColor);
-      if (!reduceMotion && lit < lastLit) {
+      if (!reduceMotion && lit < lastLit && !lastHold) {
         for (let i = TICKS - lastLit; i < TICKS - lit; i++) popTick(ticks[i], (i - (TICKS - lastLit)) * 15);
       }
       lastLit = lit;
+      lastHold = hold;
       ticks.forEach((t, i) => {
         const on = i >= TICKS - lit;
         t.style.stroke = on ? ringColor : '';
@@ -1267,11 +1308,11 @@ function createControlPanel() {
     if (!force && text === lastTimerKey) return;
     lastTimerKey = text;
 
-    // the clock only shows while the join timeout is counting down
+    // the clock only shows while the join timeout or the re-queue wait is counting down
     hdrTimer.hidden = !text;
     hdrTimer.textContent = text || '';
     if (hud.classList.contains('min')) fitWidth();
-    hdrTimer.style.color = urgent ? STATE.off : STATE.joining;
+    hdrTimer.style.color = ringColor;
   }
 
   let revealing = false;
@@ -1300,7 +1341,12 @@ function createControlPanel() {
 
   // --- Settings: plain setters, driven by the wheel ---
   const setSize = (v) => { saveSettings({ size: v }); applySize(); };
-  const setTimeoutMin = (v) => { saveSettings({ joinTimeoutMin: v }); joinDeadline = null; };
+  const setTimeoutMin = (v) => {
+    saveSettings({ joinTimeoutMin: v });
+    joinDeadline = null;
+    // runs after the picker's own "Timeout: X" flash, so this warning is the one left on screen
+    if (!v) setTimeout(() => flashTip(ring, 'No timeout: the bot may queue indefinitely', 2200), 0);
+  };
   const setScore = (v) => { saveSettings({ score: v }); };
   const setSkin = (v, from) => { saveSettings({ skin: v }); skinReveal(from); };
   function resetAll() {
@@ -1535,7 +1581,10 @@ function createControlPanel() {
     if (radialOpen && !e.composedPath().includes(ring)) closeRadial();
   }, { signal });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeRadial();
+    if (e.key !== 'Escape' || !radialOpen) return;
+    const inWheel = !!root.activeElement && rad.contains(root.activeElement);
+    closeRadial();
+    if (inWheel) ring.focus(); // keyboard users land back on the eye instead of losing focus to the page
   }, { signal });
 
   // Weapon wheel: hold the eye, flick toward an icon (it lights up), release to apply it.
@@ -1989,9 +2038,11 @@ function start() {
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local') return;
+      if (area !== 'local' && area !== 'sync') return;
       let changed = false;
       for (const [key, { newValue }] of Object.entries(changes)) {
+        if (area === 'sync' && LOCAL_ONLY.includes(key)) continue;
+        if (area === 'local' && !LOCAL_ONLY.includes(key)) continue;
         if (!(key in DEFAULTS) || newValue === undefined || settings[key] === newValue) continue;
         settings[key] = newValue;
         changed = true;
