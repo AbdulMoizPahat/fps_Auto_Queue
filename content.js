@@ -502,8 +502,15 @@ function saveSettings(patch) {
 
 function loadSettings(callback) {
   try {
+    // Firefox only offers storage.sync to add-ons that declare an id; without it we simply run on local storage
+    const getSync = (cb) => {
+      try {
+        if (!chrome.storage.sync) return cb({});
+        chrome.storage.sync.get(null, (r) => { void chrome.runtime.lastError; cb(r || {}); });
+      } catch (err) { cb({}); }
+    };
     chrome.storage.local.get(null, (local) => {
-      chrome.storage.sync.get(null, (synced) => {
+      getSync((synced) => {
         // local is read first so existing users keep their settings; anything already synced wins
         const pick = (src) => Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !LOCAL_ONLY.includes(k) && k in src).map((k) => [k, src[k]]));
         settings = { ...DEFAULTS, ...pick(local), ...pick(synced), enabled: local.enabled ?? DEFAULTS.enabled };

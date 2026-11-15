@@ -1,9 +1,15 @@
 {
   "manifest_version": 3,
   "name": "FPSChallenge Fast Auto-Queue & Ready",
-  "version": "7",
+  "version": "6.5",
   "description": "Auto-clicks Play and Ready Up on FPSChallenge, with a floating eye HUD and live match score sync.",
   "permissions": ["storage"],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "fps-queue-bot@moiz.local",
+      "strict_min_version": "121.0"
+    }
+  },
   "content_scripts": [
     {
       "matches": ["*://fpschallenge.eu/*", "*://*.fpschallenge.eu/*"],
