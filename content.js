@@ -6,6 +6,7 @@ const DEFAULTS = {
   enabled: true,     // bot on/off, persisted across refreshes
   joinTimeoutMin: 1,  // stop the bot if it can't get into the queue in this many minutes (0 = off)
   autoReady: true,
+  readyLate: false,   // false = click Ready Up instantly, true = wait until ~10s are left
   size: 'S',
   skin: 'liquid',     // HUD look: 'carbon' | 'liquid' | 'minimal'
   effects: 'full',    // 'full' | 'lite' (lite = no blur/grain/heavy animations)
@@ -26,7 +27,7 @@ const STATE = {
   elsewhere: '#64748b',  // another tab owns Play
   match: '#a78bfa',      // match page phases
   boot: '#4ade80',       // boot-up sweep
-  stop: '#f87171',       // power-down sweep
+  stop: '#94a3b8',       // power-down pulse: neutral slate (red is only for real errors)
   score: '#facc15',      // a round was scored
 };
 
@@ -43,7 +44,7 @@ const SPRING = HAS_LINEAR ? springCurve(7, 10) : 'cubic-bezier(.34,1.56,.64,1)';
 const SPRING_SOFT = HAS_LINEAR ? springCurve(8, 8) : 'cubic-bezier(.34,1.3,.64,1)';
 
 const BASE_TRANSITION = `opacity 0.3s ease, translate 0.2s ease, box-shadow 0.3s ease, width 0.45s ${SPRING_SOFT}, filter 0.3s ease, bottom 0.2s ease, border-color 0.3s ease, transform 0.35s ${SPRING}, border-radius 0.3s ease, backdrop-filter 0.3s ease`;
-const TICKS = 24;     // segments in the reactor ring (join-timeout countdown)
+const TICKS = 15;     // segments in the reactor ring (join-timeout countdown)
 const TICK_W = 1.5;   // tick thickness in ring units
 
 // --- State ---
@@ -51,6 +52,9 @@ let settings = { ...DEFAULTS };
 let isBotEnabled = DEFAULTS.enabled;
 let isAutoReadyEnabled = DEFAULTS.autoReady;
 const CLICK_MS = 250;   // fixed gap between Play clicks (350 was too slow to get into the queue)
+const READY_WINDOW_S = 30, READY_LEFT_S = 10; // the site gives 30s to ready up; late mode clicks when this many seconds are left
+let readyLeft = null;   // seconds left in the Ready Up window (the site's own countdown, stopwatch as fallback); null when no modal
+let readySince = 0;                           // when the Ready Up button first showed (fallback if the countdown can't be read)
 let lastClickTime = 0;
 let hasClickedReadyUp = false;
 const REQUEUE_MS = 30000; // no Play clicks for this long after someone fails to ready up (site shows Play again after ~10-15s; 45000 if still clicking too early)
@@ -60,7 +64,6 @@ let joinDeadline = null;  // timestamp when the join timeout stops the bot
 let leftQueueSeen = false;
 let banCount = 0;
 let pauseReason = null;   // true for a few seconds after an auto-pause (keeps the HUD open so the reason is seen)
-let pauseAt = 0;          // when the bot last auto-paused
 
 let currentStatus = { text: 'PAUSED', color: STATE.paused };
 
@@ -93,6 +96,7 @@ const STATES = {
   'READY UP (MANUAL)': { color: STATE.joining, label: 'READY UP!', eye: 'wide', fast: true, sub: 'Click Ready Up yourself' },
   'READIED UP': { color: STATE.readied, eye: 'happy', glyph: '✓', fast: true, sub: 'Ready clicked for you' },
   'WAITING ON PLAYERS': { color: STATE.waiting, label: 'WAITING', glyph: 'spin', sub: 'Waiting for the others' },
+  'READY AT 10S': { color: STATE.joining, label: 'READY AT 10S', glyph: 'spin', fast: true, sub: 'Will click Ready Up with about 10s left' },
   'ACTIVE ELSEWHERE': { color: STATE.elsewhere, label: 'ELSEWHERE', eye: 'away', sub: 'Another tab clicks Play · tap the eye to take over' },
   'PLAY HUB': { color: STATE.standby, sub: 'Pick a queue · bot ignores this page' },
   'MAP VETO': { eye: 'scan' },
@@ -120,7 +124,6 @@ ICONS.drop = '<path d="M12 2.7l5.7 5.7a8 8 0 1 1-11.4 0z"/>';
 ICONS.size = '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>';
 ICONS.check = '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.5"/>';
 ICONS.timer = '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2h5"/>';
-ICONS.reset = '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>';
 ICONS.trophy = '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>';
 const svgIcon = (inner) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
 
@@ -164,8 +167,10 @@ const HUD_CSS = `
 [hidden]{display:none!important}
 button{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:pointer;
   transition:transform .35s ${SPRING},translate .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease,box-shadow .15s ease}
-button:active{transform:scale(.94);transition-duration:.08s}
-button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
+button:active{transform:scale(.96);transition-duration:.08s}
+.rb:active,.sb:active{transform:scale(.95)}
+button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;box-shadow:0 0 0 6px color-mix(in srgb,var(--ac,var(--tone)) 22%,transparent)}
+.rb:focus-visible,.sb:focus-visible{box-shadow:0 6px 16px rgba(0,0,0,.42),0 0 0 6px color-mix(in srgb,var(--ac,var(--tone)) 22%,transparent)}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:12px}
 
 .hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:28px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
@@ -187,40 +192,21 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hdr{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:30px 10px 12px;transition:padding .28s ease}
 .ring{position:relative;display:flex;flex-shrink:0;width:88px;height:88px;cursor:pointer;transition:width .35s ${SPRING_SOFT},height .35s ${SPRING_SOFT}}
 .ring svg{width:100%;height:100%;overflow:visible}
-.ring:focus-visible{outline:2px solid var(--tone);outline-offset:3px;border-radius:50%}
+.ring:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:4px;border-radius:50%;box-shadow:0 0 0 7px color-mix(in srgb,var(--ac,var(--tone)) 22%,transparent)}
 .tick{stroke:rgba(255,255,255,.14);stroke-width:${TICK_W};stroke-linecap:round;transition:stroke .25s ease,filter .25s ease}
 .tick.lit{filter:drop-shadow(0 0 3px var(--rc,#38bdf8))}
 .halo{fill:none;stroke:var(--tone);stroke-width:1;opacity:.3;transition:stroke .3s ease}
 .ping{fill:none;stroke:var(--tone);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
 
-/* sentinel eye: closed while paused, opens when the bot runs, pupil follows the cursor */
+/* crosshair: the dot follows the cursor */
 .lid{transform-box:fill-box;transform-origin:center;transition:translate .14s ease-out}
-.sclera{fill:url(#aqsc);stroke:var(--tone);stroke-width:1.3;vector-effect:non-scaling-stroke;transition:stroke .3s ease}
 .pgroup{transition:transform .14s ease-out}
 .ring.slow .pgroup{transition:transform .7s ease-in-out}
 .ring.slow .lid{transition:translate .7s ease-in-out}
 .ring.slow .halo{transition:stroke .3s ease,opacity .3s ease,transform .3s ease,translate .7s ease-in-out}
-/* iris ring (tinted by the eye's tone, darker at the rim) and a fixed catch-light; hover: iris brightens, pupil shrinks a little */
-.iris{opacity:.92;transition:opacity .3s ease,filter .3s ease}
-.glint{fill:var(--glint,#fff);opacity:.85;pointer-events:none;transition:fill .4s ease}
-/* iris texture per skin: Carbon = fine concentric grooves, Liquid = soft lens glow, Flat = one solid disc */
-.grv{fill:none;opacity:0;pointer-events:none;transition:opacity .3s ease}
-.grv circle{stroke:rgba(0,0,0,.4);stroke-width:.2}
-.irliq{opacity:0;pointer-events:none;transition:opacity .3s ease}
-.hud[data-skin=carbon] .grv,.hud[data-skin=liquid] .irliq{opacity:1}
-.hud[data-skin=minimal] .iris.base{fill:var(--tone);opacity:.85}
-.hud[data-skin=minimal] .iris.shine{display:none}
-.hud.counting .iris,.hud.counting .glint{opacity:.3}
-.hud.counting .grv,.hud.counting .irliq{opacity:0}
-.hud .ring:hover .iris{opacity:1;filter:brightness(1.25)}
-.hud .ring:hover .pupil{x:11.8px;y:11.8px;width:4.4px;height:4.4px;rx:2.2px}
-.hud[data-skin=carbon] .ring:hover .pupil{x:13.25px;y:11.3px;width:1.5px;height:5.4px;rx:.75px}
-.pupil{fill:#070b12;stroke:none;transform-box:fill-box;transform-origin:center;x:11.3px;y:11.3px;width:5.4px;height:5.4px;rx:2.7px;
-  transition:fill .3s ease,opacity .25s ease,x .3s ease,y .3s ease,width .3s ease,height .3s ease,rx .3s ease}
-/* carbon has a slit pupil; liquid and flat stay round */
-.hud[data-skin=carbon] .pupil{x:13.05px;y:10.8px;width:1.9px;height:6.4px;rx:.95px}
-/* last 10s of the join timeout: the pupil gives way to a big countdown digit */
-.count{font:900 10px ui-monospace,SFMono-Regular,Menlo,monospace;fill:var(--rc,var(--tone));text-anchor:middle;dominant-baseline:central;
+.pupil{stroke:none;transform-box:fill-box;transform-origin:center;transition:fill .3s ease,opacity .25s ease}
+/* last 10s of the join timeout: the dot gives way to a big countdown digit */
+.count{font:900 10px ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;fill:var(--rc,var(--tone));text-anchor:middle;dominant-baseline:central;
   paint-order:stroke;stroke:rgba(8,12,20,.85);stroke-width:2.2px;stroke-linejoin:round;
   transform-box:fill-box;transform-origin:center;opacity:0;pointer-events:none;transition:opacity .2s ease}
 .hud.counting .count{opacity:1}
@@ -260,21 +246,29 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .reset:hover{border-color:#ef4444;color:#ef4444}
 .reset.pop:hover{border-color:var(--ac);color:var(--ac)}
 
-.tip{position:fixed;left:0;top:0;z-index:10000000;max-width:240px;padding:5px 8px;border-radius:6px;
-  --tb:#0b1220;--tbd:rgba(255,255,255,.15);background:var(--tb);border:1px solid var(--tbd);box-shadow:0 4px 14px rgba(0,0,0,.6);
-  color:#e2e8f0;font:600 12px/1.35 Inter,-apple-system,system-ui,sans-serif;
-  pointer-events:none;opacity:0;visibility:hidden;transform:scale(.88);transform-origin:var(--ax,50%) 100%;
-  transition:opacity .12s ease,transform .22s ${SPRING}}
+.tip{position:fixed;left:0;top:0;z-index:10000000;max-width:240px;padding:6px 10px;border-radius:10px;
+  --tb:#0e131c;--tbd:rgba(255,255,255,.16);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),var(--tb);border:1px solid var(--tbd);
+  box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
+  color:#dbe4f0;font:600 12px/1.35 Inter,-apple-system,system-ui,sans-serif;
+  pointer-events:none;opacity:0;visibility:hidden;transform:scale(.92);transform-origin:var(--ax,50%) 100%;
+  transition:opacity .14s ease,transform .22s cubic-bezier(.22,1,.36,1)}
 .tip.below{transform-origin:var(--ax,50%) 0}
 .tip.free{transform-origin:50% 50%}
 .tip.free::after{display:none}
 .tip.show{opacity:1;visibility:visible;transform:none}
 .tip::after{content:'';position:absolute;left:var(--ax,50%);width:8px;height:8px;background:var(--tb);border:1px solid var(--tbd);transform:translateX(-50%) rotate(45deg)}
-.tip[data-skin=carbon]{--tb:#0b0d10;--tbd:rgba(251,191,36,.4)}
-.tip[data-skin=liquid]{--tb:rgba(22,32,50,.97);--tbd:rgba(125,211,252,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 4px 14px rgba(0,0,0,.5)}
-.tip[data-skin=minimal]{--tb:#0f1319;--tbd:rgba(255,255,255,.12);box-shadow:0 4px 10px rgba(0,0,0,.4)}
 .tip:not(.below)::after{bottom:-5px;border-top:0;border-left:0}
 .tip.below::after{top:-5px;border-bottom:0;border-right:0}
+/* Undo pill after Reset: same surface as the wheel buttons and tooltips */
+.undo{position:fixed;left:0;top:0;z-index:10000000;display:flex;align-items:center;gap:10px;padding:6px 6px 6px 12px;border-radius:12px;
+  background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),#0e131c;border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
+  color:#dbe4f0;font:600 12px/1.35 Inter,-apple-system,system-ui,sans-serif;white-space:nowrap;
+  opacity:0;visibility:hidden;translate:0 6px;transition:opacity .18s ease,translate .28s cubic-bezier(.22,1,.36,1),visibility .28s}
+.undo.show{opacity:1;visibility:visible;translate:0 0}
+.undo button{padding:5px 10px;border-radius:8px;font:800 11px/1 Inter,-apple-system,system-ui,sans-serif;letter-spacing:.08em;color:var(--ac,#7dd3fc);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
+.undo button:hover{background:rgba(255,255,255,.14)}
+.hud.alert .status{cursor:pointer}
 
 /* skins: the plain glass look above is the base; carbon / liquid / flat override it */
 .hud[data-skin=carbon]{background:repeating-linear-gradient(45deg,rgba(255,255,255,.035) 0 2px,transparent 2px 6px),#0b0d10;
@@ -323,7 +317,6 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud.orb .meta{display:none}
 .hud.min .meta .hx{position:static;left:auto;top:auto;transform:none;min-width:0;padding:0;border:0;background:none;font-size:12px;letter-spacing:.1em;font-weight:800}
 .hud.min .meta .tag:not([hidden])+.hx::before{content:'·';margin-right:6px;color:#94a3b8;opacity:.6}
-.hud .sclera{stroke-width:2.2}
 .hud:not(.min) .hx{display:inline-block;position:absolute;top:11px}
 .hud .hx.tag{left:12px}
 .hud .hx.num{left:50%;min-width:0;transform:translateX(-50%);text-align:center}
@@ -340,14 +333,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 
 /* ================= round 8 ================= */
 
-/* eye expressions: every shape has the same path structure, so the browser morphs between them */
-.sclera,#aqeye path{d:path('M8.5 14Q14 8.6 19.5 14Q14 19.4 8.5 14Z')}
-.sclera{transition:stroke .3s ease,d .38s cubic-bezier(.34,1.4,.64,1)}
-#aqeye path{transition:d .38s cubic-bezier(.34,1.4,.64,1)}
-.hud[data-eye=happy] .sclera,.hud[data-eye=happy] #aqeye path{d:path('M8.5 15.6Q14 8.2 19.5 15.6Q14 12.4 8.5 15.6Z')}
-.hud[data-eye=wide] .sclera,.hud[data-eye=wide] #aqeye path{d:path('M7.4 14Q14 6.2 20.6 14Q14 21.8 7.4 14Z')}
-/* faces: scanning (veto / pick / vote), looking away (other tab); no closed, half-closed or drooping lids */
-.hud[data-eye=scan] .sclera,.hud[data-eye=scan] #aqeye path{d:path('M8 14Q14 7.4 20 14Q14 20.6 8 14Z')}
+/* faces: scanning (veto / pick / vote) sweeps the dot, looking away (other tab) nudges it aside */
 .hud[data-eye=away] .pgroup{transform:translate(2.3px,-.9px)!important}
 .hud[data-eye=radar] .pupil{animation:aq-radar 2.6s ease-in-out infinite}
 .hud[data-eye=scan] .pupil{animation:aq-radar 1.3s ease-in-out infinite}
@@ -356,48 +342,57 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 
 /* radial quick settings around the eye (core layout): right-click or long-press the eye */
 .rad{position:absolute;inset:0;pointer-events:none;z-index:3}
-.rb{position:absolute;left:50%;top:50%;width:32px;height:32px;margin:-16px 0 0 -16px;display:flex;align-items:center;justify-content:center;
-  border-radius:50%;color:#e2e8f0;background:rgba(15,23,42,.94);border:1px solid rgba(255,255,255,.24);
-  box-shadow:0 3px 10px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.2);
-  translate:0 0;scale:.3;opacity:0;visibility:hidden;pointer-events:none;
-  transition:translate .4s ${SPRING},scale .4s ${SPRING},opacity .16s ease,visibility .4s,background-color .15s ease,border-color .15s ease,color .15s ease}
-.rb::before{content:'';position:absolute;inset:-6px;border-radius:50%}
-.rb svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.hud.rad-open .rb{translate:var(--x) var(--y);scale:1;opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--i) * 22ms)}
-.rb:hover{background:color-mix(in srgb,var(--ac) 30%,rgba(15,23,42,.96));border-color:var(--ac);color:var(--ac)}
-.rb.on{color:#4ade80;border-color:rgba(74,222,128,.65);background:rgba(34,197,94,.26)}
-.rb.off{color:#f87171;border-color:rgba(248,113,113,.6);background:rgba(239,68,68,.24)}
-/* weapon wheel: while you hold and flick, the icon you are pointing at lights up and grows */
-.hud .rb.aim{background:color-mix(in srgb,var(--ac) 30%,rgba(15,23,42,.96));border-color:var(--ac);color:var(--ac)}
-.hud.rad-open .rb.aim{scale:1.2;transition-delay:0s}
+.rb{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px 0 0 -18px;display:flex;align-items:center;justify-content:center;
+  border-radius:50%;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.92);border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
+  translate:0 0;scale:.6;opacity:0;visibility:hidden;pointer-events:none;
+  transition:translate .32s cubic-bezier(.22,1,.36,1),scale .32s cubic-bezier(.22,1,.36,1),opacity .18s ease,visibility .32s,background-color .18s ease,border-color .18s ease,color .18s ease}
+.rb::before{content:'';position:absolute;inset:-7px;border-radius:50%}
+.rv{position:absolute;left:50%;top:100%;margin-top:4px;translate:-50% 0;white-space:nowrap;pointer-events:none;
+  font:700 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;color:#cbd5e1;
+  text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 6px rgba(0,0,0,.85)}
+.rb.on .rv{color:#4ade80}
+.rb:hover .rv,.rb.aim .rv,.rb.parent .rv{color:var(--ac)}
+.rb svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.hud.rad-open .rb{translate:var(--x) var(--y);scale:1;opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--i) * 18ms)}
+.rb:hover{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 60%),color-mix(in srgb,var(--ac) 22%,rgba(14,19,28,.94));border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
+/* weapon wheel: while you hold and flick, the icon you are pointing at lights up a little */
+.hud .rb.aim{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 60%),color-mix(in srgb,var(--ac) 22%,rgba(14,19,28,.94));border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
+.hud.rad-open .rb.aim{scale:1.1;transition-delay:0s}
+.hud .rb.on,.hud .rb.on:hover,.hud .rb.on.aim{color:#4ade80;border-color:rgba(74,222,128,.7);background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 60%),rgba(34,197,94,.3)}
+.hud .rb.off{color:#94a3b8}
+.hud .rb.off:hover,.hud .rb.off.aim{color:var(--ac)}
 .hud.rad-open .status,.hud.rad-open .hx{opacity:.12;pointer-events:none}
 .status,.hx{transition:opacity .2s ease}
 
 /* sub-rings: an icon with options (speed, skin, size, effects) fans a second ring of choices out past the first.
    The HUD stops clipping while the ring is open so the choices can reach past its edge. */
 .hud.rad-open{overflow:visible}
-.sb{position:absolute;left:50%;top:50%;width:38px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;
-  border-radius:14px;color:#e2e8f0;background-color:rgba(15,23,42,.96);border:1px solid rgba(255,255,255,.28);
-  box-shadow:0 3px 10px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.2);
-  font:800 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;
-  translate:calc(var(--px) - 50%) calc(var(--py) - 50%);scale:.3;opacity:0;visibility:hidden;pointer-events:none;
-  transition:translate .34s ${SPRING},scale .34s ${SPRING},opacity .14s ease,visibility .34s,border-color .15s ease,color .15s ease}
+.sb{position:absolute;left:50%;top:50%;width:42px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;
+  border-radius:15px;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.94);border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
+  font:700 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;
+  translate:calc(var(--px) - 50%) calc(var(--py) - 50%);scale:.6;opacity:0;visibility:hidden;pointer-events:none;
+  transition:translate .3s cubic-bezier(.22,1,.36,1),scale .3s cubic-bezier(.22,1,.36,1),opacity .16s ease,visibility .3s,border-color .18s ease,color .18s ease,background-color .18s ease}
 .sb::before{content:'';position:absolute;inset:-6px;border-radius:20px}
-.sb.sw{font-size:0}
-.hud.rad-open .sb.shown{translate:calc(var(--x) - 50%) calc(var(--y) - 50%);scale:1;opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--j) * 25ms)}
-.sb:hover,.sb.aim{border-color:var(--ac);color:var(--ac)}
-.hud.rad-open .sb.shown.aim{scale:1.15;transition-delay:0s}
-.sb.cur{color:#4ade80;border-color:rgba(74,222,128,.75)}
-.hud.sub-open .rb:not(.parent){opacity:.4}
-.rb.parent{background:color-mix(in srgb,var(--ac) 30%,rgba(15,23,42,.96));border-color:var(--ac);color:var(--ac)}
+.sb.sw{font-size:0;width:30px;height:30px;border-radius:50%}
+.sb.sw::before{border-radius:50%}
+.sb.sw.cur::after{content:'';position:absolute;width:8px;height:4px;left:50%;top:50%;margin:-4px 0 0 -4px;border-left:2px solid #fff;border-bottom:2px solid #fff;rotate:-45deg;filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
+.hud.rad-open .sb.shown{translate:calc(var(--x) - 50%) calc(var(--y) - 50%);scale:1;opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--j) * 20ms)}
+.sb:hover,.sb.aim{border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
+.hud.rad-open .sb.shown.aim{scale:1.08;transition-delay:0s}
+.sb.cur{color:var(--ac);border-color:var(--ac);background-color:color-mix(in srgb,var(--ac) 20%,rgba(14,19,28,.94))}
+.rb.parent{background:color-mix(in srgb,var(--ac) 22%,rgba(14,19,28,.94));border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
 
 /* island morph: collapsed + active = a slim capsule (eye left, label and clock right) */
-.hud.min:not(.orb) .hdr{display:grid;grid-template-columns:auto auto;grid-template-areas:"ring status" "ring meta";
-  column-gap:9px;row-gap:2px;align-items:center;justify-content:start;justify-items:start;padding:7px 16px 7px 8px;gap:2px 9px}
+.hud.min:not(.orb) .hdr{display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;grid-template-areas:"ring ." "ring status" "ring meta" "ring .";
+  column-gap:9px;row-gap:2px;align-items:center;justify-content:start;justify-items:start;padding:7px 16px 7px 8px;gap:0 9px}
 .hud.min:not(.orb) .ring{grid-area:ring;width:36px;height:36px}
 .hud.min:not(.orb) .status{grid-area:status;width:auto;justify-content:flex-start;text-align:left}
 .hud.min:not(.orb) .txt{align-items:flex-start}
-.hud.min:not(.orb) .meta{grid-area:meta;display:flex;justify-content:flex-start}
+.hud.min:not(.orb) .meta{grid-area:meta;display:flex;justify-content:flex-start;margin-top:2px}
+/* nothing under the label (no AUTO tag, no clock): drop the row so the label centres on the icon */
+.hud.min:not(.orb) .meta:not(:has(.hx:not([hidden]))){display:none}
 .hud.min:not(.orb) .stext{font-size:12px}
 .meta,.meta .hx,.stext{white-space:nowrap}
 
@@ -428,24 +423,21 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
 .hud[data-skin=minimal] .tick{stroke:rgba(255,255,255,.2)}
 .hud.lite[data-skin=minimal]{background:#0f1319!important}
 
-/* paused orb: wears the chosen skin. A dim dial of ticks; the top tick is a bright power stem with a gap either side (power symbol),
-   and the eye takes the skin accent while you have it paused. Hover tints it green, so it reads as "tap to start" */
+/* paused orb: wears the chosen skin. A plain dim dial; the crosshair takes the skin accent while you have it paused.
+   Hover tints it green, so it reads as "tap to start" */
 .hud.orb .halo{opacity:0!important}
 .hud.orb .tick{stroke:rgba(255,255,255,var(--tk,.45))}
-.hud.orb .tick:nth-of-type(1){stroke:var(--tone);stroke-width:2.4}
-.hud.orb .tick:nth-of-type(2),.hud.orb .tick:nth-of-type(3),.hud.orb .tick:nth-of-type(23),.hud.orb .tick:nth-of-type(24){opacity:0}
 .hud[data-bd=mid]{--tk:.6}
 .hud[data-bd=light]{--tk:.85}
 .hud.orb.calm .ring{--tone:var(--ac)}
 .hud.orb .ring:hover{--tone:#4ade80}
-.hud.orb .ring:hover .sclera,.hud.orb .ring:hover #aqeye path{d:path('M7.4 14Q14 6.2 20.6 14Q14 21.8 7.4 14Z')}
 
 /* wheel track (faint arc the icons sit on) and aim ray (eye -> cursor while you hold) */
 .ring .track{position:absolute;left:50%;top:50%;width:1px;height:1px;overflow:visible;pointer-events:none}
-.track path{fill:none;stroke:rgba(255,255,255,.22);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;opacity:0;
+.track path{fill:none;stroke:rgba(255,255,255,.07);stroke-width:44;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;opacity:0;
   transition:stroke-dashoffset .45s cubic-bezier(.2,.8,.2,1),opacity .2s ease}
 .hud.rad-open .track path{stroke-dashoffset:0;opacity:1}
-.hud.sub-open .track path{opacity:.45}
+.hud.sub-open .track path{opacity:.6}
 .ray{position:absolute;left:50%;top:50%;width:0;height:1.5px;border-radius:1px;transform-origin:0 50%;pointer-events:none;opacity:0;
   background:linear-gradient(90deg,var(--ac),transparent);transition:opacity .15s ease}
 .hud.aiming .ray{opacity:.8}
@@ -461,6 +453,11 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
   .reset{border-color:rgba(255,255,255,.7)!important}
   .rb,.sb{border-color:currentColor!important}
 }
+
+.xh{fill:none;stroke:var(--tone);stroke-width:1.1;stroke-linecap:round;transform-box:fill-box;transform-origin:center;transition:stroke .3s ease,scale .3s ease,opacity .25s ease}
+.pupil{fill:var(--tone)}
+.hud[data-eye=wide] .xh{scale:1.2}
+.hud.counting .xh{opacity:.2}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
@@ -514,8 +511,8 @@ function loadSettings(callback) {
         if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = DEFAULTS.joinTimeoutMin;
         if (!SKINS.includes(settings.skin)) settings.skin = DEFAULTS.skin;
         if (settings.effects !== 'lite') settings.effects = 'full';
-        delete settings.ambient; // ambient light was removed
         settings.score = settings.score !== false;
+        settings.readyLate = settings.readyLate === true;
         settings.welcomed = settings.welcomed === true;
         isAutoReadyEnabled = settings.autoReady;
         isBotEnabled = settings.enabled === true;
@@ -604,21 +601,12 @@ function toggleBot() {
 
 function pauseBot(reasonText) {
   isBotEnabled = false;
-  saveSettings({ enabled: false });
   pauseReason = true;
   joinDeadline = null;
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED');
   if (hudApi) hudApi.shake();
-  pauseAt = Date.now();
-  // after 5s the HUD folds back down; hover it to read the reason, tap the eye / press START to go again
-  const at = pauseAt;
-  setTimeout(() => {
-    if (pauseAt !== at || isBotEnabled) return;  // started again, or paused again since
-    pauseReason = null;                           // fold back to the small orb; the reason stays as the status text
-    if (typeof renderToggleState === 'function') renderToggleState();
-    if (hudApi) hudApi.sleep();
-  }, 5000);
+  // the HUD stays open as the pill with the reason until you tap the eye (start again) or click the pill (dismiss)
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
 }
 
@@ -639,7 +627,8 @@ function createControlPanel() {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Reduced transparency or more contrast = the Lite look automatically (no blur, grain), whatever the EFFECTS row says
   const prefLite = window.matchMedia('(prefers-reduced-transparency: reduce), (prefers-contrast: more)');
-  const lowFx = () => settings.effects === 'lite' || prefLite.matches;
+  let busy = false; // Ready Up / Game Found modal open: no backdrop blur over the site's animating modal
+  const lowFx = () => settings.effects === 'lite' || prefLite.matches || busy;
 
   // Shadow DOM host: isolates the HUD from the site's CSS
   const host = h('div');
@@ -655,7 +644,10 @@ function createControlPanel() {
   const tipEl = h('div', 'tip');
   // the refraction filter lives in the shadow root (where the CSS uses it), plus a copy in the host's light DOM in case url(#) resolves there
   const refract = h('div', '', { innerHTML: REFRACT_SVG });
-  root.append(h('style', '', { textContent: HUD_CSS }), refract, hud, tipEl);
+  const undoEl = h('div', 'undo');
+  const undoBtn = h('button', '', { textContent: 'UNDO' });
+  undoEl.append(h('span', '', { textContent: 'Settings reset' }), undoBtn);
+  root.append(h('style', '', { textContent: HUD_CSS }), refract, hud, tipEl, undoEl);
   host.insertAdjacentHTML('beforeend', REFRACT_SVG);
 
   // --- Positioning ---
@@ -694,7 +686,7 @@ function createControlPanel() {
   // Backdrop-aware glass: reads the colours behind the HUD (computed styles, no canvas).
   // The middle sets the Liquid tint + text scrim (data-bd = dark / mid / light, with a little hysteresis),
   // and each edge reflects the page colour right behind it (the reflective rim: --rim-t / -b / -l / -r)
-  let bdLevel = '', bdAt = 0, rimKey = '', glintKey = '';
+  let bdLevel = '', bdAt = 0, rimKey = '';
   function colorUnder(x, y) {
     let r = 255, g = 255, b = 255; // the canvas is white until a layer says otherwise
     const stack = document.elementsFromPoint(x, y);
@@ -714,11 +706,6 @@ function createControlPanel() {
     const now = performance.now();
     if (!hud.isConnected || (!force && now - bdAt < 1200)) return;
     bdAt = now;
-    // the eye's catch-light picks up the page colour behind it
-    const er = ring.getBoundingClientRect();
-    const gc = colorUnder(er.left + er.width / 2, er.top + er.height / 2).map((v) => Math.round(v + (255 - v) * 0.7));
-    const gk = gc.map((v) => v >> 4).join('.');
-    if (gk !== glintKey) { glintKey = gk; hud.style.setProperty('--glint', `rgb(${gc.join(',')})`); }
     let next = '', rim = null;
     if (settings.skin === 'liquid' && !hud.classList.contains('lite')) {
       const r = hud.getBoundingClientRect();
@@ -747,6 +734,19 @@ function createControlPanel() {
 
   function applySize() {
     hud.style.transform = `scale(${SIZE_SCALE[settings.size] || 1})`;
+    if (radialOpen) keepWheel(); // the HUD just grew / shrank under an open wheel: lay it out again instead of letting it fold away
+  }
+  // After a size change (or Reset) the eye moves and the old wheel layout is stale: keep the wheel open and rebuild it once the HUD has settled
+  let wheelKeep = 0, relayoutTimer = null;
+  function keepWheel() {
+    wheelKeep = Date.now() + 2500;
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(() => {
+      if (!radialOpen) return;
+      closeSub();
+      layoutWheel();
+      refreshRadial();
+    }, 480);
   }
 
   // --- The wheel folds away on its own shortly after the cursor leaves ---
@@ -754,7 +754,7 @@ function createControlPanel() {
   hud.addEventListener('mouseenter', () => { hovering = true; });
   hud.addEventListener('mouseleave', () => {
     hovering = false;
-    setTimeout(() => { if (!hovering) closeRadial(); }, 1200);
+    setTimeout(() => { if (!hovering && Date.now() > wheelKeep) closeRadial(); }, 1200);
   });
 
   // --- Styled instant tooltips (any element with data-tip) ---
@@ -959,8 +959,7 @@ function createControlPanel() {
     toggleBot();
   });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
-  const EYE = 'M8.5 14Q14 8.6 19.5 14Q14 19.4 8.5 14Z';
-  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<defs><radialGradient id="aqsc" cx=".5" cy=".5" r=".62"><stop offset="0" stop-color="#fff" stop-opacity=".2"/><stop offset=".65" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".4"/></radialGradient><radialGradient id="aqir" cx=".5" cy=".5" r=".5"><stop offset="0" style="stop-color:var(--tone)" stop-opacity=".8"/><stop offset=".7" style="stop-color:var(--tone)" stop-opacity=".6"/><stop offset="1" stop-color="#000" stop-opacity=".7"/></radialGradient><radialGradient id="aqsh" cx=".5" cy=".5" r=".5"><stop offset=".25" stop-color="#fff" stop-opacity=".4"/><stop offset=".75" stop-color="#fff" stop-opacity="0"/></radialGradient><radialGradient id="aqlq" cx=".5" cy=".5" r=".5" fx=".38" fy=".3"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><clipPath id="aqeye"><path d="${EYE}"/></clipPath><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g><path class="sclera" d="${EYE}"/><g clip-path="url(#aqeye)"><g class="pgroup"><circle class="iris base" cx="14" cy="14" r="4.7" fill="url(#aqir)"/><circle class="iris shine" cx="14" cy="14" r="4.7" fill="url(#aqsh)"/><circle class="irliq" cx="14" cy="14" r="4.7" fill="url(#aqlq)"/><g class="grv"><circle cx="14" cy="14" r="2.8"/><circle cx="14" cy="14" r="3.5"/><circle cx="14" cy="14" r="4.2"/></g><rect class="pupil" x="11.3" y="11.3" width="5.4" height="5.4" rx="2.7"/></g><circle class="glint" cx="12.4" cy="12.3" r=".95"/></g></g></g><text class="count" x="14" y="14"></text></svg>`;
+  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="xh"><circle cx="14" cy="14" r="5.4"/><path d="M14 6.6v3.6M14 17.8v3.6M6.6 14h3.6M17.8 14h3.6"/></g><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="1.2"/></g></g><text class="count" x="14" y="14"></text></svg>`;
   const rad = h('div', 'rad');
   ring.append(rad);
   // wheel track (a faint arc under the icons) and aim ray (eye -> cursor while you hold)
@@ -987,6 +986,14 @@ function createControlPanel() {
   const statusSub = h('span', 'ssub');
   txt.append(statusText, statusSub);
   statusWrap.append(statusIcon.el, txt);
+  // an auto-pause keeps the pill open; clicking the pill dismisses it (the bot stays stopped)
+  statusWrap.addEventListener('click', (e) => {
+    if (!pauseReason || isBotEnabled) return;
+    e.stopPropagation();
+    pauseReason = null;
+    renderToggleState();
+    sleep();
+  });
 
   // Right-click the eye to open / close the wheel
   header.addEventListener('contextmenu', (e) => {
@@ -1009,12 +1016,12 @@ function createControlPanel() {
   meta.append(arTag, hdrTimer);
   header.append(ring, statusWrap, meta);
 
-  // --- Sentinel eye: pupil follows the cursor (with a little depth) ---
+  // --- Crosshair: the dot follows the cursor ---
   let eyeAt = 0, eyeRect = null, eyeRectAt = 0, eyeX = 0, eyeY = 0, recentreTimer = null, glanceUntil = 0;
   const scripted = () => /^(radar|scan|away)$/.test(hud.dataset.eye); // faces that animate the pupil themselves
   const gazing = () => isBotEnabled && !reduceMotion && currentStatus.text === 'READY UP (MANUAL)';
 
-  // Point the pupil at (x, y); the eye shape and halo drift by smaller amounts, so the eye reads as 3D
+  // Point the dot at (x, y); the crosshair drifts a little less, for depth
   function aim(x, y, r) {
     const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
     const d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 160);
@@ -1051,10 +1058,10 @@ function createControlPanel() {
   }, { signal });
 
   // READY UP (MANUAL): the pupil looks at the site's real Ready Up button
-  let gazeTimer = null;
+  let gazeOn = false;
   function syncGaze() {
     const on = gazing();
-    if (on && !gazeTimer) {
+    if (on && !gazeOn) {
       const look = () => {
         const b = findReadyButton();
         if (!b) return;
@@ -1062,10 +1069,9 @@ function createControlPanel() {
         aim(q.left + q.width / 2, q.top + q.height / 2, ring.getBoundingClientRect());
       };
       look();
-      gazeTimer = setInterval(look, 250);
-    } else if (!on && gazeTimer) {
-      clearInterval(gazeTimer);
-      gazeTimer = null;
+      gazeOn = true;
+    } else if (!on && gazeOn) {
+      gazeOn = false;
       resetEye();
     }
   }
@@ -1115,7 +1121,7 @@ function createControlPanel() {
   // First-run welcome card: the HUD stays open with it until you tap GOT IT (remembered)
   const welcome = h('div', 'welcome');
   welcome.append(h('div', 'shead', { textContent: 'WELCOME' }));
-  ['<b>Tap</b> the eye to start / stop', '<b>Hold</b> it, flick to an icon: every setting is on the wheel', '<b>Middle-click</b> toggles Auto-Ready']
+  ['<b>Tap</b> the eye to start / stop', '<b>Hold</b> it (or right-click) to open the wheel: one tap changes Ready, Timeout or Score; Skin and Size open a small choice ring', '<b>Middle-click</b> toggles Auto-Ready']
     .forEach((html) => welcome.append(h('div', 'wl', { innerHTML: html })));
   const welcomeActs = h('div', 'acts');
   const welcomeBtn = h('button', 'reset pop', { textContent: 'GOT IT' });
@@ -1149,14 +1155,15 @@ function createControlPanel() {
   }
 
   // Manual ready-up: the HUD hops gently every 2s until you click Ready Up
-  let nudgeTimer = null;
+  let nudged = false;
   function hop() {
     hud.animate([{ translate: '0 0' }, { translate: '0 -7px' }, { translate: '0 0' }, { translate: '0 -3px' }, { translate: '0 0' }], { duration: 650, easing: 'ease-out' });
   }
   function syncNudge() {
+    // one gentle hop when the manual Ready Up starts, no repeating timer
     const on = currentStatus.text === 'READY UP (MANUAL)' && !reduceMotion;
-    if (on && !nudgeTimer) { hop(); nudgeTimer = setInterval(hop, 2000); }
-    else if (!on && nudgeTimer) { clearInterval(nudgeTimer); nudgeTimer = null; }
+    if (on && !nudged) { hop(); nudged = true; }
+    else if (!on && nudged) { nudged = false; }
   }
 
   // Plain-English second line under the status
@@ -1164,7 +1171,7 @@ function createControlPanel() {
     let s = stateOf(currentStatus.text).sub;
     if (typeof s === 'function') s = s();
     statusSub.textContent = s;
-    statusWrap.dataset.tip = `${currentStatus.text} \u00b7 ${statusSub.textContent}`; // the plain-English line is the pill's tooltip
+    statusWrap.dataset.tip = `${currentStatus.text} \u00b7 ${statusSub.textContent}${pauseReason && !isBotEnabled ? ' \u00b7 Click to dismiss' : ''}`; // the plain-English line is the pill's tooltip
     // an auto-pause folds into the orb after 5s and the orb hides the status text: the eye's own tooltip keeps the reason
     ring.dataset.tip = /\(PAUSED\)$/.test(currentStatus.text) ? `${currentStatus.text} \u00b7 ${statusSub.textContent} \u00b7 Tap to start again` : RING_TIP;
   }
@@ -1181,6 +1188,7 @@ function createControlPanel() {
     const st = stateOf(currentStatus.text);
     const label = st.label || currentStatus.text;
     setTone(tone);
+    hud.classList.toggle('alert', !!pauseReason && !isBotEnabled);
     hud.classList.toggle('calm', currentStatus.text === 'PAUSED'); // your own pause: accent-tinted eye; auto-pauses keep their red
     const eye = eyeState();
     if (hud.dataset.eye !== eye) {
@@ -1197,7 +1205,7 @@ function createControlPanel() {
 
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
-      if (!reduceMotion) statusText.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
+      if (!reduceMotion) statusText.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
       if (!/PAUSED|STANDBY/.test(currentStatus.text)) sweep(tone);
       if (currentStatus.text === 'IN QUEUE' && !reduceMotion) ring.animate([{ transform: 'scale(1)' }, { transform: 'scale(.72)', offset: 0.35 }, { transform: 'scale(1.1)', offset: 0.7 }, { transform: 'scale(1)' }], { duration: 480, easing: 'ease-out' });
       if (/READY UP|READIED/.test(currentStatus.text)) dilate();
@@ -1207,7 +1215,7 @@ function createControlPanel() {
   let wasOn = false;
   renderToggleState = function () {
     if (isBotEnabled && !wasOn) bootUp();
-    else if (!isBotEnabled && wasOn) sweep(STATE.stop, true);
+    else if (!isBotEnabled && wasOn) sweep(STATE.stop, true, true);
     wasOn = isBotEnabled;
     ring.setAttribute('aria-pressed', String(isBotEnabled));
     hud.classList.toggle('run', isBotEnabled);
@@ -1237,24 +1245,22 @@ function createControlPanel() {
   let lastLit = 0;
   let lastHold = false; // the previous ring state was the re-queue fill (it must not "pop" like a drain when it ends)
 
-  const popTick = (t, delay) => t.animate(
-    [{ stroke: '#fff', strokeWidth: TICK_W + 1.5, filter: 'drop-shadow(0 0 4px #fff)' }, { stroke: 'rgba(255,255,255,.14)', strokeWidth: TICK_W, filter: 'none' }],
-    { duration: 450, delay, easing: 'ease-out' }
+  const popTick = (t, delay, color) => t.animate(
+    [{ stroke: color, strokeWidth: TICK_W + 0.6 }, { stroke: 'rgba(255,255,255,.14)', strokeWidth: TICK_W }],
+    { duration: 420, delay, easing: 'ease-out' }
   );
 
   // One pass of light around the ring (boot-up, ready sweep, power-down)
-  function sweep(color, reverse) {
+  // Colour only: each tick eases to the colour and back to whatever it was (no white). pulse = the whole ring at once instead of a running pass.
+  function sweep(color, reverse, pulse) {
     if (reduceMotion) return;
-    ticks.forEach((t, i) => t.animate([
-      { stroke: 'rgba(255,255,255,.14)', strokeWidth: TICK_W, filter: 'none' },
-      { stroke: color, strokeWidth: TICK_W + 1, filter: `drop-shadow(0 0 4px ${color})`, offset: 0.2 },
-      { stroke: 'rgba(255,255,255,.14)', strokeWidth: TICK_W, filter: 'none' }
-    ], { duration: 520, delay: (reverse ? TICKS - 1 - i : i) * 22, easing: 'ease-out' }));
+    const glow = [{ stroke: color, strokeWidth: TICK_W + 0.8, offset: 0.35 }];
+    ticks.forEach((t, i) => t.animate(glow, { duration: pulse ? 700 : 520, delay: pulse ? 0 : (reverse ? TICKS - 1 - i : i) * 22, easing: 'ease-in-out' }));
   }
 
   function bootUp() {
     if (reduceMotion) return;
-    sweep(STATE.boot);
+    sweep(STATE.boot, false, true);
     hud.animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
   }
 
@@ -1273,6 +1279,14 @@ function createControlPanel() {
       lit = Math.ceil(Math.max(0, Math.min(1, 1 - ms / REQUEUE_MS)) * TICKS);
       frac = 1; // queue colour, not the join-timeout urgency colours
       hold = true;
+    } else if (readyLeft !== null) {
+      // Ready Up window: the ring drains with the site's own 30s countdown, and the last 10s show as a big digit
+      secs = Math.max(0, Math.ceil(readyLeft));
+      text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      urgent = secs <= READY_LEFT_S;
+      const f = Math.max(0, Math.min(1, readyLeft / READY_WINDOW_S));
+      lit = Math.ceil(f * TICKS);
+      frac = Math.round(f * 20) / 20;
     } else if (joinDeadline !== null) {
       const ms = joinDeadline - Date.now();
       secs = Math.max(0, Math.ceil(ms / 1000));
@@ -1293,9 +1307,10 @@ function createControlPanel() {
     const ringKey = `${lit}|${ringColor}`;
     if (ringKey !== lastRingKey) {
       lastRingKey = ringKey;
+      const prevRc = ring.style.getPropertyValue('--rc') || ringColor;
       ring.style.setProperty('--rc', ringColor);
       if (!reduceMotion && lit < lastLit && !lastHold) {
-        for (let i = TICKS - lastLit; i < TICKS - lit; i++) popTick(ticks[i], (i - (TICKS - lastLit)) * 15);
+        for (let i = TICKS - lastLit; i < TICKS - lit; i++) popTick(ticks[i], (i - (TICKS - lastLit)) * 15, prevRc);
       }
       lastLit = lit;
       lastHold = hold;
@@ -1348,15 +1363,51 @@ function createControlPanel() {
     if (!v) setTimeout(() => flashTip(ring, 'No timeout: the bot may queue indefinitely', 2200), 0);
   };
   const setScore = (v) => { saveSettings({ score: v }); };
+  const setReadyMode = (v) => {
+    isAutoReadyEnabled = v !== 'off';
+    saveSettings({ autoReady: isAutoReadyEnabled, readyLate: v === 'late' });
+    renderReadyState();
+  };
   const setSkin = (v, from) => { saveSettings({ skin: v }); skinReveal(from); };
-  function resetAll() {
-    const patch = {};
-    ['autoReady', 'size', 'joinTimeoutMin', 'skin', 'effects', 'score'].forEach((k) => { patch[k] = DEFAULTS[k]; });
+  const RESET_KEYS = ['autoReady', 'readyLate', 'size', 'joinTimeoutMin', 'skin', 'effects', 'score'];
+  let undoSnap = null, undoTimer = null, undoShowTimer = null;
+  function hideUndo() {
+    clearTimeout(undoTimer);
+    clearTimeout(undoShowTimer);
+    undoSnap = null;
+    undoEl.classList.remove('show');
+  }
+  function showUndo() {
+    const r = hud.getBoundingClientRect(), w = undoEl.offsetWidth, ht = undoEl.offsetHeight;
+    const vw = document.documentElement.clientWidth;
+    const left = Math.min(Math.max(8, r.right - w), Math.max(8, vw - w - 8));
+    const top = r.top - ht - 10 >= 8 ? r.top - ht - 10 : r.bottom + 10;
+    css(undoEl, { left: `${left}px`, top: `${top}px` });
+    undoEl.style.setProperty('--ac', getComputedStyle(hud).getPropertyValue('--ac').trim() || '#7dd3fc');
+    undoEl.classList.add('show');
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(hideUndo, 6000);
+  }
+  function applyBack(patch) {
     saveSettings(patch);
     isAutoReadyEnabled = settings.autoReady;
     joinDeadline = null;
     refresh();
   }
+  function resetAll() {
+    const prev = {}, patch = {};
+    RESET_KEYS.forEach((k) => { prev[k] = settings[k]; patch[k] = DEFAULTS[k]; });
+    applyBack(patch);
+    undoSnap = prev;
+    clearTimeout(undoShowTimer);
+    undoShowTimer = setTimeout(showUndo, 450); // once the HUD has settled at its default size
+  }
+  undoBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const prev = undoSnap;
+    hideUndo();
+    if (prev) applyBack(prev);
+  });
 
   // --- The wheel: hold the eye (or right-click it) and every setting is one flick away ---
   const SKIN_NAMES = { carbon: 'Carbon', liquid: 'Liquid', minimal: 'Flat' };
@@ -1365,7 +1416,7 @@ function createControlPanel() {
     liquid: 'linear-gradient(135deg,#d7f0ff,#4f7399)',
     minimal: 'linear-gradient(#1a2029,#1a2029)',
   };
-  const WHEEL_R1 = 80, WHEEL_R2 = 124; // icon ring / option ring radius in HUD px (the HUD size scale is applied on top)
+  const WHEEL_R1 = 104, WHEEL_R2 = 150; // icon ring / option ring radius in HUD px (the HUD size scale is applied on top)
   const toRad = (d) => (d * Math.PI) / 180;
   const wrap180 = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
   let subIdx = -1, subOpenTimer = null, subCloseTimer = null; // sub-ring: which icon has its options fanned out
@@ -1377,20 +1428,24 @@ function createControlPanel() {
   ] });
   // One icon per setting; `sub` holds its options. Click / release on the icon itself cycles to the next option.
   const RADIAL = [
+    { icon: 'check', name: 'Ready', state: () => (isAutoReadyEnabled ? 'on' : 'off'), sub: { cur: () => (!isAutoReadyEnabled ? 'off' : settings.readyLate ? 'late' : 'now'), set: setReadyMode, opts: [
+      { v: 'now', t: 'Now', short: 'Now', lab: 'Instant', tip: 'Click Ready Up the moment it shows' },
+      { v: 'late', t: '10s', short: '10s', lab: 'At 10s', tip: 'Click Ready Up with about 10s left' },
+      { v: 'off', t: 'Off', short: 'Manual', lab: 'Manual', tip: 'You click Ready Up yourself' }] } },
     { icon: 'timer', name: 'Timeout', sub: { cur: () => settings.joinTimeoutMin, set: setTimeoutMin,
       opts: [{ v: 1, t: '1m' }, { v: 2, t: '2m' }, { v: 5, t: '5m' }, { v: 0, t: 'Off' }]
         .map((o) => ({ ...o, lab: o.t, tip: o.v ? `Stop if not in the queue after ${o.t}` : 'Never stop on a timeout' })) } },
-    { icon: 'check', name: 'Auto-Ready', state: () => (isAutoReadyEnabled ? 'on' : 'off'), sub: onOff(() => isAutoReadyEnabled, setAutoReady, 'Auto-Ready') },
     { icon: 'trophy', name: 'Score sync', state: () => (settings.score ? 'on' : 'off'), sub: onOff(() => settings.score, setScore, 'Score sync') },
-    { icon: 'drop', name: 'Skin', sub: { cur: () => settings.skin, set: (v, el) => setSkin(v, el),
+    { icon: 'drop', name: 'Skin', ring: true, sub: { cur: () => settings.skin, set: (v, el) => setSkin(v, el),
       opts: SKINS.map((v) => ({ v, t: '', lab: SKIN_NAMES[v], tip: SKIN_NAMES[v], bg: SKIN_SWATCH[v] })) } },
-    { icon: 'size', name: 'Size', sub: { cur: () => settings.size, set: setSize,
-      opts: [['S', 'Small'], ['M', 'Medium'], ['L', 'Large']].map(([v, tip]) => ({ v, t: v, lab: v, tip })) } },
-    { icon: 'reset', name: 'Reset', run: resetAll }, // no options: a click resets everything (releasing a flick on it only points at it)
+    { icon: 'size', name: 'Size', ring: true, sub: { cur: () => settings.size, set: (v) => { if (v === 'reset') { resetAll(); closeRadial(); } else setSize(v); },
+      opts: [['S', 'Small'], ['M', 'Medium'], ['L', 'Large']].map(([v, tip]) => ({ v, t: v, lab: v, tip }))
+        .concat([{ v: 'reset', t: '\u21ba', lab: 'Reset', tip: 'Click to reset everything', reset: true }]) } },
   ];
+  const curShort = (it) => { const o = it.sub.opts.find((x) => x.v === it.sub.cur()) || it.sub.opts[0]; return o.short || o.t || o.lab; };
   const curLab = (it) => (it.sub.opts.find((o) => o.v === it.sub.cur()) || it.sub.opts[0]).lab;
   const cycle = (it) => {
-    const o = it.sub.opts;
+    const o = it.sub.opts.filter((x) => !x.reset);
     const i = o.findIndex((x) => x.v === it.sub.cur());
     it.sub.set(o[(i + 1) % o.length].v, radBtns[RADIAL.indexOf(it)]);
   };
@@ -1398,21 +1453,17 @@ function createControlPanel() {
   radBtns = RADIAL.map((it, i) => {
     const b = h('button', 'rb');
     b.innerHTML = svgIcon(ICONS[it.icon]);
+    b.append(h('span', 'rv')); // the current value, written under the icon
     b.style.setProperty('--i', String(i));
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (it.run) { it.run(); refreshRadial(); flashTip(b, 'Reset to defaults'); }
-      else { cycle(it); refreshRadial(); flashTip(b, `${it.name}: ${curLab(it)}`); } // say what it changed to
-      if (!reduceMotion) b.animate([{ scale: 1 }, { scale: 1.28 }, { scale: 1 }], { duration: 260, easing: 'ease-out' });
+      if (it.ring) { if (subIdx === i) closeSub(); else openSub(i); return; } // Skin / Size: one tap opens the choices
+      closeSub(); // a ring from another icon never stays open behind this tap
+      cycle(it); refreshRadial(); flashTip(b, `${it.name}: ${curLab(it)}`); // everything else: one tap changes it and says what it changed to
+      if (!reduceMotion) b.animate([{ scale: 1 }, { scale: 1.12 }, { scale: 1 }], { duration: 220, easing: 'ease-out' });
     });
-    // hover an icon and its sub-ring fans out
-    b.addEventListener('pointerenter', () => {
-      clearTimeout(subCloseTimer);
-      if (wheelHeld || subIdx === i) return;
-      clearTimeout(subOpenTimer);
-      subOpenTimer = setTimeout(() => openSub(i), 260);
-    });
-    b.addEventListener('pointerleave', () => { clearTimeout(subOpenTimer); armSubClose(); });
+    b.addEventListener('pointerenter', () => clearTimeout(subCloseTimer));
+    b.addEventListener('pointerleave', armSubClose);
     rad.append(b);
     return b;
   });
@@ -1423,7 +1474,7 @@ function createControlPanel() {
     b.style.setProperty('--j', String(j));
     b.addEventListener('pointerenter', () => clearTimeout(subCloseTimer));
     b.addEventListener('pointerleave', armSubClose);
-    b.addEventListener('click', (e) => { e.stopPropagation(); pickSub(j); });
+    b.addEventListener('click', (e) => { e.stopPropagation(); pickSub(j, true); });
     rad.append(b);
     return b;
   });
@@ -1432,7 +1483,7 @@ function createControlPanel() {
   // That is how the wheel always opens toward the page, whichever corner the HUD sits in.
   function freeArc(ec, k, R, hw, hh, skip) {
     // the right side stops where the HUD docks, so the wheel never opens over the site's right toolbar (or an open drawer)
-    const vw = document.documentElement.clientWidth - Math.max(0, edgeR(panelR) - 12), vh = document.documentElement.clientHeight, m = 8;
+    const vw = document.documentElement.clientWidth - Math.max(0, edgeR(panelR) - 12), vh = document.documentElement.clientHeight, m = 12;
     const ok = Array.from({ length: 360 }, (_, d) => {
       const x = ec.x + Math.cos(toRad(d)) * R * k, y = ec.y + Math.sin(toRad(d)) * R * k;
       return !(skip && skip(d)) && x - hw * k >= m && x + hw * k <= vw - m && y - hh * k >= m && y + hh * k <= vh - m;
@@ -1456,14 +1507,14 @@ function createControlPanel() {
     // the eye sits at the left of the capsule: never open the ring over the capsule (directions pointing right)
     const skip = hud.classList.contains('orb') ? null : (d) => Math.cos(toRad(d)) > 0.35;
     const gaps = RADIAL.length - 1;
-    const A = freeArc(ec, k, WHEEL_R1, 16, 16, skip);
-    const step = Math.max(24, Math.min(34, A.len / gaps)); // 34 degrees apart at most, 24 at least: they never touch
+    const A = freeArc(ec, k, WHEEL_R1, 28, 38, skip); // 38 tall: icon + the value text under it
+    const step = Math.max(30, Math.min(40, A.len / gaps)); // 40 degrees apart at most, 30 at least: roomy, never touching
     const start = A.start + (A.len - gaps * step) / 2;
     const angles = RADIAL.map((_, i) => start + i * step);
-    wheel = { ec, k, step, angles, arcB: freeArc(ec, k, WHEEL_R2, 19, 14, skip) };
+    wheel = { ec, k, step, angles, arcB: freeArc(ec, k, WHEEL_R2, 29, 23, skip) };
     // the track: a faint arc just past the first and last icon
     const P = (a) => `${(Math.cos(toRad(a)) * WHEEL_R1).toFixed(1)} ${(Math.sin(toRad(a)) * WHEEL_R1).toFixed(1)}`;
-    const a0 = angles[0] - 12, a1 = angles[gaps] + 12;
+    const a0 = angles[0] - 5, a1 = angles[gaps] + 5;
     trackPath.setAttribute('d', `M${P(a0)}A${WHEEL_R1} ${WHEEL_R1} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${P(a1)}`);
     radBtns.forEach((b, i) => {
       b.style.setProperty('--x', `${Math.round(Math.cos(toRad(angles[i])) * WHEEL_R1)}px`);
@@ -1479,11 +1530,11 @@ function createControlPanel() {
 
   // Options sit on a second ring outside the icons, evenly spaced (~44px), centred on their icon as far as the screen allows
   function openSub(i) {
-    if (!radialOpen || !wheel || subIdx === i || !RADIAL[i].sub) return;
+    if (!radialOpen || !wheel || subIdx === i || !RADIAL[i].sub || !RADIAL[i].ring) return;
     const s = RADIAL[i].sub, n = s.opts.length, A = wheel.arcB;
     clearTimeout(subCloseTimer);
     subIdx = i;
-    let delta = (2 * Math.asin(22 / WHEEL_R2) * 180) / Math.PI;
+    let delta = (2 * Math.asin(25 / WHEEL_R2) * 180) / Math.PI;
     if ((n - 1) * delta > A.len) delta = A.len / (n - 1);
     const span = (n - 1) * delta, mid = A.start + A.len / 2, pa = wheel.angles[i];
     const lim = Math.max(0, A.len / 2 - span / 2);
@@ -1519,7 +1570,7 @@ function createControlPanel() {
 
   function armSubClose() {
     clearTimeout(subCloseTimer);
-    if (subIdx >= 0 && !wheelHeld) subCloseTimer = setTimeout(closeSub, 400);
+    if (subIdx >= 0 && !wheelHeld) subCloseTimer = setTimeout(closeSub, 600);
   }
 
   // Which option button (if any) is under the pointer; a little slack so a flick doesn't have to be exact, and the nearest centre wins
@@ -1536,12 +1587,14 @@ function createControlPanel() {
     return best;
   }
 
-  function pickSub(j) {
+  function pickSub(j, clicked) {
     const p = subIdx;
     if (p < 0) return;
     const it = RADIAL[p], o = it.sub.opts[j];
     if (!o) return;
+    if (o.reset && !clicked) { flashTip(subBtns[j], 'Click to reset everything'); return; } // never reset by accident on a flick release
     it.sub.set(o.v, subBtns[j]);
+    if (o.reset) { closeSub(); return; } // the wheel folds away and the Undo pill takes over
     refreshRadial();
     flashTip(radBtns[p], `${it.name}: ${curLab(it)}`);
     closeSub();
@@ -1551,7 +1604,8 @@ function createControlPanel() {
     if (!radBtns) return;
     radBtns.forEach((b, i) => {
       const it = RADIAL[i];
-      b.dataset.tip = b.ariaLabel = it.run ? 'Reset all settings' : `${it.name}: ${curLab(it)}`;
+      b.dataset.tip = b.ariaLabel = `${it.name}: ${curLab(it)}`;
+      b.lastElementChild.textContent = curShort(it);
       const st = it.state && it.state();
       b.classList.toggle('on', st === 'on');
       b.classList.toggle('off', st === 'off');
@@ -1620,7 +1674,7 @@ function createControlPanel() {
       aimIdx = i;
       clearTimeout(subOpenTimer);
       if (subIdx >= 0 && i !== subIdx) closeSub();
-      if (i >= 0 && i !== subIdx) subOpenTimer = setTimeout(() => openSub(i), 200);
+      if (i >= 0 && i !== subIdx && RADIAL[i].ring) subOpenTimer = setTimeout(() => openSub(i), 200);
     }
   }, { signal });
   window.addEventListener('pointerup', (e) => {
@@ -1632,14 +1686,14 @@ function createControlPanel() {
     radBtns.forEach((b) => b.classList.remove('aim'));
     subBtns.forEach((b) => b.classList.remove('aim'));
     const j = subAt(e.clientX, e.clientY);
-    if (j >= 0) { pickSub(j); setTimeout(closeRadial, 900); return; } // released on an option: set it, then fold the ring
+    if (j >= 0) { pickSub(j, false); setTimeout(closeRadial, 900); return; } // released on an option: set it, then fold the ring
     const outer = outerZone(e.clientX, e.clientY);
     closeSub();
     if (outer) return;
     const i = wheelIndex(e.clientX, e.clientY);
     if (i < 0) return;
-    if (RADIAL[i].run) { flashTip(radBtns[i], 'Click to reset everything'); return; } // never reset by accident on release
-    radBtns[i].click();
+    if (RADIAL[i].ring) { cycle(RADIAL[i]); refreshRadial(); flashTip(radBtns[i], `${RADIAL[i].name}: ${curLab(RADIAL[i])}`); } // released on Skin / Size: step to the next choice
+    else radBtns[i].click();
     setTimeout(closeRadial, 900); // let the toast show, then fold the ring
   }, { signal });
 
@@ -1649,9 +1703,10 @@ function createControlPanel() {
     clearTimeout(avoidTimer);
     clearTimeout(subOpenTimer);
     clearTimeout(subCloseTimer);
-    clearInterval(nudgeTimer);
-    clearInterval(gazeTimer);
+    clearTimeout(undoTimer);
+    clearTimeout(undoShowTimer);
     clearTimeout(recentreTimer);
+    clearTimeout(relayoutTimer);
   });
 
   // --- Assemble ---
@@ -1686,7 +1741,8 @@ function createControlPanel() {
     refreshRadial();
   }
   function sleep() { syncOrb(); fitWidth(); }
-  hudApi = { renderStatus, renderTimer, refresh, shake, sleep, scored };
+  const setBusy = (v) => { if (busy === v) return; busy = v; applyEffects(); };
+  hudApi = { renderStatus, renderTimer, refresh, shake, sleep, scored, setBusy };
 
   if (!reduceMotion) {
     const k = SIZE_SCALE[settings.size] || 1;
@@ -1705,7 +1761,7 @@ function createControlPanel() {
 
   function avoidSiteUI() {
     lastAvoid = Date.now();
-    if (document.hidden || !hud.isConnected) return;
+    if (document.hidden || !hud.isConnected || modalOpen) return;
     senseBackdrop(); // throttled inside: re-reads the colours behind the HUD about once a second
     const r = hud.getBoundingClientRect();
     const base = r.bottom + lift;
@@ -1860,16 +1916,19 @@ function detectMatchPhase(text) {
 
 // innerText forces layout, so cache what we read from it; the observer marks it stale on any page change
 let domDirty = true;
+let modalOpen = false; // Ready Up button or Game Found modal showing
 let pageSnapAt = 0;
-let pageSnap = { bans: 0, left: false, cancel: false, placed: false, found: false, cancelled: false, phase: 'IN MATCH' };
+let pageSnap = { readyLeft: null, bans: 0, left: false, cancel: false, placed: false, found: false, cancelled: false, phase: 'IN MATCH' };
 function pageSnapshot() {
   const now = Date.now();
-  if ((domDirty && now - pageSnapAt > 250) || now - pageSnapAt > 700) {
+  const gap = modalOpen ? 500 : 250; // the modal's own countdown keeps the page 'dirty': read it twice a second at most
+  if ((domDirty && now - pageSnapAt > gap) || now - pageSnapAt > 700) {
     domDirty = false;
     pageSnapAt = now;
     const text = document.body ? document.body.innerText : '';
     const area = document.querySelector('main, .queue-container, #root, #app') || document.body;
     pageSnap = {
+      readyLeft: (text.match(/Ready\s*(\d+)\s*s/i) || [])[1] | 0 || null,
       bans: text.toLowerCase().split(BAN_PHRASE).length - 1,
       left: text.includes('You have left the queue'),
       cancel: (area === document.body ? text : area.innerText).includes('Cancel Search'),
@@ -1886,17 +1945,21 @@ function pageSnapshot() {
 function runTick() {
   const onMatch = window.location.pathname.includes('/match/');
   const readyBtn = findReadyButton();
+  modalOpen = !!readyBtn;
 
   // Reset ready state whenever the modal is gone (runs regardless of bot state)
-  if (!readyBtn) hasClickedReadyUp = false;
+  if (!readyBtn) { hasClickedReadyUp = false; readySince = 0; }
+  else if (!readySince) readySince = Date.now();
 
   // The join timeout only runs while the bot is actively trying to join from the queue page
   if (onMatch || readyBtn || !isBotEnabled) joinDeadline = null;
 
   if (readyBtn || onMatch) requeueUntil = 0;
+  if (onMatch) readyLeft = null;
 
   // Match pages: only status, plus Ready Up when showing
   if (onMatch && !readyBtn) {
+    if (hudApi) hudApi.setBusy(false);
     if (isBotEnabled) {
       const phase = pageSnapshot().phase;
       updateHUDStatus(phase);
@@ -1905,6 +1968,11 @@ function runTick() {
   }
 
   const snap = pageSnapshot();
+  modalOpen = !!readyBtn || (snap.found && !snap.cancelled);
+  if (hudApi) hudApi.setBusy(modalOpen);
+  readyLeft = readyBtn || (snap.found && !snap.cancelled)
+    ? snap.readyLeft ?? (readySince ? READY_WINDOW_S - (Date.now() - readySince) / 1000 : null)
+    : null;
 
   const bans = snap.bans;
   if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)');
@@ -1930,6 +1998,10 @@ function runTick() {
       updateHUDStatus('READY UP (MANUAL)');
     } else if (!hasClickedReadyUp) {
       if (!isUsable(readyBtn)) return;
+      if (settings.readyLate && readyLeft > READY_LEFT_S) {
+        updateHUDStatus('READY AT 10S');
+        return;
+      }
       readyBtn.click();
       hasClickedReadyUp = true;
       updateHUDStatus('READIED UP');
@@ -1998,7 +2070,11 @@ function runTick() {
 }
 
 let lastIdleTick = 0;
+let lastTickAt = 0;
 function tick() {
+  const nowT = Date.now();
+  if (nowT - lastTickAt < 140) return; // the site's own countdown mutates the DOM constantly
+  lastTickAt = nowT;
   if (!isBotEnabled) {
     const t = Date.now();
     if (t - lastIdleTick < 500) return;
@@ -2016,7 +2092,7 @@ function queueTick() {
   setTimeout(() => {
     tickQueued = false;
     tick();
-  }, 50);
+  }, 150);
 }
 
 function start() {
