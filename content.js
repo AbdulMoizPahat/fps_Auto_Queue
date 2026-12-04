@@ -606,7 +606,6 @@ function h(tag, cls, props) {
 // --- Storage (chrome.storage.local) ---
 // The bot's on/off state stays in local storage (per browser). Every other setting syncs across Chrome profiles.
 const LOCAL_ONLY = ['enabled'];
-const AWAY_MS = 3 * 60 * 1000; // a page refresh takes seconds; this long without a running tab counts as a break
 let syncPending = {}, syncTimer = null;
 
 function saveSettings(patch) {
@@ -614,7 +613,6 @@ function saveSettings(patch) {
   try {
     const localPatch = {}, syncPatch = {};
     for (const [k, v] of Object.entries(patch)) (LOCAL_ONLY.includes(k) ? localPatch : syncPatch)[k] = v;
-    if (patch.enabled === true) localPatch.lastSeen = Date.now(); // starting the bot counts as being here
     if (Object.keys(localPatch).length) chrome.storage.local.set(localPatch);
     // batch rapid changes (slider flicks) into one sync write: sync allows only ~120 writes per minute
     Object.assign(syncPending, syncPatch);
@@ -645,11 +643,6 @@ function loadSettings(callback) {
         settings.readyLate = settings.readyLate === true;
         settings.welcomed = settings.welcomed === true;
         isAutoReadyEnabled = settings.autoReady;
-        // Safe start: if no tab has had the bot running for a few minutes (browser closed, computer asleep), it comes back paused instead of clicking on its own
-        if (settings.enabled === true && local.lastSeen && Date.now() - local.lastSeen > AWAY_MS) {
-          settings.enabled = false;
-          try { chrome.storage.local.set({ enabled: false }); } catch (err) { /* keep going */ }
-        }
         isBotEnabled = settings.enabled === true;
         currentStatus = isBotEnabled
           ? { text: 'STANDBY', color: STATE.standby }
@@ -734,10 +727,11 @@ function toggleBot() {
   updateHUDStatus(isBotEnabled ? 'STANDBY' : 'PAUSED');
 }
 
-function pauseBot(reasonText) {
+function pauseBot(reasonText, persist) {
   isBotEnabled = false;
   pauseReason = true;
   joinDeadline = null;
+  if (persist) saveSettings({ enabled: false }); // a ban stays paused after refresh / Chrome restart
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED');
   if (hudApi) hudApi.shake();
@@ -2531,7 +2525,7 @@ function runTick() {
     : null;
 
   const bans = snap.bans;
-  if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)');
+  if (bans > banCount && isBotEnabled) pauseBot('BANNED (PAUSED)', true);
   banCount = bans;
 
   const leftQueue = snap.left;
@@ -2655,11 +2649,6 @@ function queueTick() {
 
 function start() {
   createControlPanel();
-
-  // Heartbeat: while the bot runs, every tab stamps the time, so a refresh keeps it on but a long break starts paused (see loadSettings)
-  const beat = () => { if (isBotEnabled) { try { chrome.storage.local.set({ lastSeen: Date.now() }); } catch (err) { /* extension reloaded */ } } };
-  beat();
-  setInterval(beat, 20000);
 
   // Tab owner: claim when this tab is focused on a page with a Play button; owner pings so others know it's alive
   const claimIfPlayable = () => { if (!document.hidden && findPlayButton()) claimOwner(); };
