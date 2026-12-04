@@ -55,7 +55,8 @@ This extension is loaded in **developer mode**:
 
 1. Download or clone this repo:
    ```bash
-   git clone https://github.com/<your-username>/<repo-name>.git
+   git clone https://github.com/AbdulM0iZ-2004/fps_Auto_Queue.git
+   cd fps_Auto_Queue
    ```
 2. Open Chrome and go to `chrome://extensions`
 3. Turn on **Developer mode** (top right)
