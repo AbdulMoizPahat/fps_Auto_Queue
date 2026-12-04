@@ -7,6 +7,7 @@ const hudScale = () => {
   return small ? Math.max(0.78, +(base - 0.12).toFixed(2)) : base;
 };
 const SKINS = ['carbon', 'liquid', 'minimal'];
+const WHEEL_LAYOUTS = ['wheel', 'tokens']; // settings wheel: arc | text row
 
 const DEFAULTS = {
   enabled: true,     // bot on/off, persisted across refreshes
@@ -15,6 +16,7 @@ const DEFAULTS = {
   readyLate: false,   // false = click Ready Up instantly, true = wait until ~10s are left
   size: 'S',
   skin: 'liquid',     // HUD look: 'carbon' | 'liquid' | 'minimal'
+  wheelLayout: 'wheel', // settings wheel layout: 'wheel' (arc) | 'tokens' (text row)
   effects: 'full',    // 'full' | 'lite' (lite = no blur/grain/heavy animations)
   score: true,        // live score sync on match pages
   welcomed: false,    // the first-run welcome card was dismissed
@@ -116,7 +118,7 @@ const STATES = {
   'STANDBY': { color: STATE.standby, sub: 'Waiting for the Play button', fast: true },
   'JOINING QUEUE...': { color: STATE.joining, label: 'JOINING...', glyph: 'spin', fast: true, sub: 'Clicking Play for you' },
   'REQUEUEING': { color: STATE.queue, eye: 'radar', fast: true, sub: 'Somebody did not ready up · Play is held until the timer ends' },
-  'IN QUEUE': { color: STATE.queue, eye: 'radar', sub: () => (isAutoReadyEnabled ? 'Searching · auto-ready is on' : 'Searching · you press Ready') },
+  'IN QUEUE': { color: STATE.queue, label: 'IN QUEUE...', eye: 'radar', sub: () => (isAutoReadyEnabled ? 'Searching · auto-ready is on' : 'Searching · you press Ready') },
   'READY UP (MANUAL)': { color: STATE.joining, label: 'READY UP!', eye: 'wide', fast: true, sub: 'Click Ready Up yourself' },
   'READIED UP': { color: STATE.readied, eye: 'happy', glyph: '✓', fast: true, sub: 'Ready clicked for you' },
   'WAITING ON PLAYERS': { color: STATE.waiting, label: 'WAITING', glyph: 'spin', sub: 'Waiting for the others' },
@@ -149,6 +151,7 @@ ICONS.size = '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>';
 ICONS.check = '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.5"/>';
 ICONS.timer = '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2h5"/>';
 ICONS.trophy = '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>';
+ICONS.layout = '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>';
 ICONS.tap = '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>';
 ICONS.hold = '<circle cx="12" cy="12" r="8" opacity=".35"/><path d="M12 4a8 8 0 0 1 8 8"/><circle cx="12" cy="12" r="1.5"/>';
 ICONS.mouse = '<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v7"/>';
@@ -317,7 +320,6 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 
 
 /* the eye is the whole HUD: tap it to start/stop, hold it for quick settings */
-.hud.min:not([data-skin=carbon]){--r:30px}
 .meta{display:contents}
 .hud.min .meta{display:flex;align-items:center;justify-content:center;gap:6px}
 .hud.orb .meta{display:none}
@@ -341,25 +343,24 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 
 /* faces: scanning (veto / pick / vote) sweeps the dot, looking away (other tab) nudges it aside */
 .hud[data-eye=away] .pgroup{transform:translate(2.3px,-.9px)!important}
-.hud[data-eye=radar] .pupil{animation:aq-radar 2.6s ease-in-out infinite}
 .hud[data-eye=scan] .pupil{animation:aq-radar 1.3s ease-in-out infinite}
 @keyframes aq-radar{0%,100%{translate:-2.7px 0}50%{translate:2.7px 0}}
 .hud.lite .pupil{animation:none!important}
 
 /* radial quick settings around the eye (core layout): right-click or long-press the eye */
 .rad{position:absolute;inset:0;pointer-events:none;z-index:3}
-.rb{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px 0 0 -18px;display:flex;align-items:center;justify-content:center;
-  border-radius:50%;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.92);border:1px solid rgba(255,255,255,.16);
+.rb{position:absolute;left:50%;top:50%;width:32px;height:32px;margin:-16px 0 0 -16px;display:flex;align-items:center;justify-content:center;
+  border-radius:50%;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.92);border:1px solid rgba(255,255,255,.12);
   box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
   translate:0 0;scale:.6;opacity:0;visibility:hidden;pointer-events:none;
   transition:translate .32s cubic-bezier(.22,1,.36,1),scale .32s cubic-bezier(.22,1,.36,1),opacity .18s ease,visibility .32s,background-color .18s ease,border-color .18s ease,color .18s ease}
 .rb::before{content:'';position:absolute;inset:-7px;border-radius:50%}
-.rv{position:absolute;left:50%;top:50%;translate:calc(-50% + var(--lx,0) * 36px) calc(-50% + var(--ly,1) * 28px);white-space:nowrap;pointer-events:none;
-  font:700 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;color:#cbd5e1;
+.rv{position:absolute;left:50%;top:50%;translate:calc(-50% + var(--lx,0) * (50% + 22px)) calc(-50% + var(--ly,1) * (50% + 20px));white-space:nowrap;pointer-events:none;
+  font:700 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em;color:#cbd5e1;
   text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 6px rgba(0,0,0,.85)}
 .rb.on .rv{color:#4ade80}
 .rb:hover .rv,.rb.aim .rv,.rb.parent .rv{color:var(--ac)}
-.rb svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.rb svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .hud.rad-open .rb{translate:var(--x) var(--y);scale:calc(1 + var(--prox,0) * .1);opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--i) * 18ms)}
 .rb:hover{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 60%),color-mix(in srgb,var(--ac) 22%,rgba(14,19,28,.94));border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
 /* weapon wheel: while you hold and flick, the icon you are pointing at lights up a little */
@@ -374,14 +375,14 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 /* sub-rings: an icon with options (speed, skin, size, effects) fans a second ring of choices out past the first.
    The HUD stops clipping while the ring is open so the choices can reach past its edge. */
 .hud.rad-open{overflow:visible}
-.sb{position:absolute;left:50%;top:50%;width:42px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;
-  border-radius:15px;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.94);border:1px solid rgba(255,255,255,.16);
+.sb{position:absolute;left:50%;top:50%;min-width:38px;height:28px;padding:0 5px;display:flex;align-items:center;justify-content:center;
+  border-radius:14px;color:#dbe4f0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0) 60%),rgba(14,19,28,.94);border:1px solid rgba(255,255,255,.12);
   box-shadow:0 6px 16px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
   font:700 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;
   translate:calc(var(--px) - 50%) calc(var(--py) - 50%);scale:.6;opacity:0;visibility:hidden;pointer-events:none;
   transition:translate .3s cubic-bezier(.22,1,.36,1),scale .3s cubic-bezier(.22,1,.36,1),opacity .16s ease,visibility .3s,border-color .18s ease,color .18s ease,background-color .18s ease}
 .sb::before{content:'';position:absolute;inset:-6px;border-radius:20px}
-.sb.sw{font-size:0;width:30px;height:30px;border-radius:50%}
+.sb.sw{font-size:0;width:28px;min-width:0;padding:0;height:28px;border-radius:50%}
 .sb.sw::before{border-radius:50%}
 .sb.sw.cur::after{content:'';position:absolute;width:8px;height:4px;left:50%;top:50%;margin:-4px 0 0 -4px;border-left:2px solid #fff;border-bottom:2px solid #fff;rotate:-45deg;filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
 .hud.rad-open .sb.shown{translate:calc(var(--x) - 50%) calc(var(--y) - 50%);scale:1;opacity:1;visibility:visible;pointer-events:auto;transition-delay:calc(var(--j) * 20ms)}
@@ -390,16 +391,29 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 .sb.cur{color:var(--ac);border-color:var(--ac);background-color:color-mix(in srgb,var(--ac) 20%,rgba(14,19,28,.94))}
 .rb.parent{background:color-mix(in srgb,var(--ac) 22%,rgba(14,19,28,.94));border-color:color-mix(in srgb,var(--ac) 70%,transparent);color:var(--ac)}
 
-/* island morph: collapsed + active = a slim capsule (eye left, label and clock right) */
-.hud.min:not(.orb) .hdr{display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;grid-template-areas:"ring ." "ring status" "ring meta" "ring .";
-  column-gap:9px;row-gap:2px;align-items:center;justify-content:start;justify-items:start;padding:7px 16px 7px 8px;gap:0 9px}
-.hud.min:not(.orb) .ring{grid-area:ring;width:36px;height:36px}
-.hud.min:not(.orb) .status{grid-area:status;width:auto;justify-content:flex-start;text-align:left}
-.hud.min:not(.orb) .txt{align-items:flex-start}
-.hud.min:not(.orb) .meta{grid-area:meta;display:flex;justify-content:flex-start;margin-top:2px}
-/* nothing under the label (no AUTO tag, no clock): drop the row so the label centres on the icon */
-.hud.min:not(.orb) .meta:not(:has(.hx:not([hidden]))){display:none}
-.hud.min:not(.orb) .stext{font-size:12px}
+/* detached chip: collapsed + active = the ring floats on its own round dial, a small label chip sits under it (no pill) */
+.chip{display:contents}
+.hud.min:not(.orb)[data-skin]{--chipbg:rgba(13,17,23,.94);--chipbd:rgba(255,255,255,.14);background:none!important;backdrop-filter:none!important;border-color:transparent!important;box-shadow:none!important;overflow:visible}
+.hud.min:not(.orb)[data-skin=liquid]{--chipbg:rgba(30,40,58,.94)}
+.hud.min:not(.orb)[data-skin=carbon]{--chipbg:#0b0d10}
+.hud.min:not(.orb)[data-skin=minimal]{--chipbg:#0f1319}
+.hud.min:not(.orb)[data-skin=liquid]::before,.hud.min:not(.orb)[data-skin=liquid]::after{display:none}
+.hud.min:not(.orb) .hdr{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:6px;padding:4px 0 0}
+.hud.min:not(.orb) .ring{width:56px;height:56px;border-radius:50%;background:var(--chipbg);border:1px solid var(--chipbd);box-shadow:0 4px 14px rgba(0,0,0,.45);transition:width .35s ${SPRING_SOFT},height .35s ${SPRING_SOFT},border-color .3s ease}
+.hud.min:not(.orb) .chip{display:flex;flex-direction:column;align-items:center;gap:0;max-width:100%;padding:0}
+.hud.run:not(.orb) .ring,.hud.alert:not(.orb) .ring{border-color:color-mix(in srgb,var(--tone) 55%,rgba(255,255,255,.14))}
+/* no box: the label sits on the page with a soft shadow and a thin line in the state colour under it */
+.hud.min:not(.orb) .status{position:relative;width:auto;justify-content:center;text-align:center;padding-bottom:5px}
+.hud.min:not(.orb) .status::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:1px;background:var(--tone);transition:background-color .3s ease}
+.hud.min:not(.orb) .stext,.hud.min:not(.orb) .hx{text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 8px color-mix(in srgb,var(--tone) 45%,transparent)}
+.hud.min:not(.orb) .txt{align-items:center}
+.hud.min:not(.orb) .meta{display:flex;justify-content:center;margin-top:3px;max-height:24px;overflow:hidden;transition:max-height .25s cubic-bezier(.22,1,.36,1),margin-top .25s cubic-bezier(.22,1,.36,1),opacity .2s ease}
+/* nothing under the label (no AUTO tag, no clock): drop the row so the chip is just the label */
+.hud.min:not(.orb) .meta:not(:has(.hx:not([hidden]))){max-height:0;margin-top:0;opacity:0}
+.hud.orb .chip{display:none}
+/* outer arc: drains smoothly with the join timeout / Ready Up window (fills during the re-queue wait); only on the collapsed HUD */
+.tmo{fill:none;stroke:var(--rc,var(--tone));stroke-width:1.1;stroke-linecap:round;stroke-dasharray:0 100;opacity:0;pointer-events:none;transition:stroke-dasharray 1s linear,opacity .25s ease,stroke .3s ease}
+.hud.min:not(.orb) .tmo.on{opacity:.85}
 .meta,.meta .hx,.stext{white-space:nowrap}
 
 /* smooth sideways glide when the HUD dodges a site panel or snaps to a corner */
@@ -428,7 +442,6 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 /* skin: flat (minimal): solid, no glow, no grain, no blur */
 .hud[data-skin=minimal]{--r:14px;--ac:#94a3b8;background:#0f1319;backdrop-filter:none;border-color:rgba(255,255,255,.12);
   box-shadow:var(--pin,inset 0 0 0 0 transparent),0 calc(6px + var(--lift,0) * 4px) calc(18px + var(--lift,0) * 8px) rgba(0,0,0,.5)}
-.hud[data-skin=minimal].min:not(.orb){--r:14px}
 .hud[data-skin=minimal] .stext{font-weight:700;letter-spacing:.08em;text-shadow:none}
 .hud[data-skin=minimal] .tick{stroke:rgba(255,255,255,.2)}
 .hud.lite[data-skin=minimal]{background:#0f1319!important}
@@ -494,19 +507,16 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 .hud.spin .xh{animation:aq-spin 3s ease-in forwards}
 .hud.counting.spin .xh{opacity:.45}
 @keyframes aq-spin{to{rotate:180deg}}
-.lens{stroke:none}
 .tick{transition:stroke .25s ease,stroke-width .25s ease,filter .25s ease}
 .tick.head{stroke-width:${TICK_W + 0.9};filter:drop-shadow(0 0 5px var(--rc,#38bdf8))}
 .count{transition:opacity .2s ease,fill .3s ease}
 .hx.num{transition:color .3s ease}
 .ring{transition:width .35s ${SPRING_SOFT},height .35s ${SPRING_SOFT},translate .2s ease-out}
 .stext{position:relative}
-.stext::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1.5px;border-radius:1px;background:var(--tone);opacity:0}
 .dots i{font-style:normal;animation:aq-dot 1.2s ease-in-out infinite}
 .dots i:nth-child(2){animation-delay:.18s}
 .dots i:nth-child(3){animation-delay:.36s}
 @keyframes aq-dot{0%,70%,100%{opacity:.25}30%{opacity:1}}
-.seam{position:absolute;inset:0;border-radius:inherit;border:1.5px solid var(--tone);pointer-events:none;opacity:0}
 .veil{position:fixed;inset:0;z-index:9999998;pointer-events:none;opacity:0;background:radial-gradient(circle at var(--vx,100%) var(--vy,100%),transparent 120px,rgba(0,0,0,.3) 420px);transition:opacity .3s ease}
 .veil.on{opacity:1}
 .sb{transition:translate .3s cubic-bezier(.22,1,.36,1),scale .4s ${SPRING},opacity .16s ease,visibility .3s,border-color .18s ease,color .18s ease,background-color .18s ease}
@@ -515,12 +525,66 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 .hud.rad-open .rb svg *{stroke-dashoffset:0}
 .rp{position:absolute;inset:0;border-radius:inherit;border:1.5px solid var(--ac);pointer-events:none}
 .track path.conn{stroke:var(--ac);stroke-width:1.5}
-.track path.hot{stroke:color-mix(in srgb,var(--ac) 32%,transparent)}
+.track path.div{stroke:rgba(255,255,255,.3);stroke-width:1.5}
 .ray::after{content:'';position:absolute;right:-2px;top:50%;width:5px;height:5px;margin-top:-2.5px;border-radius:50%;background:var(--ac)}
 .tip svg{width:12px;height:12px;margin:-2px 5px 0 0;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .undo{translate:0 16px;scale:.92;transition:opacity .18s ease,translate .28s cubic-bezier(.22,1,.36,1),scale .28s cubic-bezier(.22,1,.36,1),visibility .28s}
 .undo.show{scale:1}
+/* undo bar: a thin line drains over the few seconds Undo stays available */
+.undo{overflow:hidden}
+.udrain{position:absolute;left:12px;right:8px;bottom:0;height:2px;border-radius:1px;background:var(--ac,#7dd3fc);opacity:.7;transform-origin:left;transform:scaleX(0)}
+/* wheel closing: the icons fold back one after another, last one first */
+.hud:not(.rad-open) .rb{transition-delay:calc((4 - var(--i,0)) * 22ms)}
+/* choice ring: a thin ring glides to whichever option is current */
+.selring{position:absolute;left:50%;top:50%;width:36px;height:36px;border-radius:50%;border:1.5px solid var(--ac);pointer-events:none;opacity:0;translate:calc(var(--sx,0px) - 50%) calc(var(--sy,0px) - 50%);transition:translate .28s cubic-bezier(.22,1,.36,1),width .2s ease,height .2s ease,opacity .18s ease}
+.selring.on{opacity:.9;transition-delay:0s,0s,0s,.22s}
+/* centre readout: the aimed setting's name and value, just outside the HUD */
+.readout{position:absolute;left:50%;translate:-50% 0;white-space:nowrap;pointer-events:none;z-index:4;font:700 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:var(--ac,#7dd3fc);text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.85);opacity:0;transition:opacity .15s ease}
+.hud.rad-open .readout.on{opacity:1}
+/* ---------- settings wheel: glow and the layouts ---------- */
+/* on / off: an enabled setting glows green, a disabled one goes quiet */
+.hud .rb.on{box-shadow:0 6px 16px rgba(0,0,0,.42),0 0 10px rgba(74,222,128,.38),inset 0 1px 0 rgba(255,255,255,.14)}
+.hud .rb.off{color:#64748b;border-color:rgba(255,255,255,.08)}
+.hud .rb.off:hover,.hud .rb.off.aim{border-color:color-mix(in srgb,var(--ac) 70%,transparent)}
+/* the arc layout keeps the faint track; every other layout hides it (only the rail to the choices stays) */
+.hud:not([data-wl=wheel]) .track path:not(.conn){display:none}
+/* text row: icon + value as plain text under the HUD, the one you aim at is underlined */
+.hud[data-wl=tokens] .rb{width:auto;height:22px;margin:-11px 0 0 0;padding:0 6px;gap:5px;border-radius:5px;color:#dbe4f0;background:none!important;border-color:transparent!important;box-shadow:none!important;text-shadow:0 1px 3px rgba(0,0,0,.95)}
+.hud[data-wl=tokens] .rb svg{width:12px;height:12px}
+.hud[data-wl=tokens] .rb{display:inline-flex;align-items:center;justify-content:center}
+.hud[data-wl=tokens] .rv{position:static;translate:none;font-size:12px;line-height:12px;color:#e2e8f0}
+.hud[data-wl=tokens] .rb.on{color:#4ade80}
+/* soft lift on aim: the token rises 1px and its text brightens (no box, no glow) */
+.hud[data-wl=tokens].arc.rad-open .rb:hover,.hud[data-wl=tokens].arc.rad-open .rb.aim,.hud[data-wl=tokens].arc.rad-open .rb.parent{translate:var(--x) calc(var(--y) - 1px);transition-delay:0s}
+.hud[data-wl=tokens] .rb:not(.on):hover,.hud[data-wl=tokens] .rb:not(.on).aim,.hud[data-wl=tokens] .rb:not(.on).parent{color:#fff}
+.hud[data-wl=tokens].arc.rad-open .rb{translate:var(--x) var(--y);transition-delay:calc(var(--i) * 18ms)}
+/* text row rail: a frosted bar behind the tokens. It draws out from the eye, fades at both ends, has hairline dividers
+   and one thin accent line that glides under the token you aim at */
+.trail{position:absolute;left:50%;top:50%;height:30px;border-radius:15px;pointer-events:none;opacity:0;
+  background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.04)),rgba(8,12,20,.28);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  -webkit-mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 calc(100% - 22px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 calc(100% - 22px),transparent 100%);
+  clip-path:inset(0 var(--cr,0px) 0 var(--cl,0px) round 15px);
+  transition:clip-path .45s cubic-bezier(.2,.8,.2,1),opacity .2s ease}
+.hud[data-wl=tokens].rad-open .trail{opacity:1;clip-path:inset(0 0 0 0 round 15px)}
+.trail .tsep{position:absolute;top:50%;width:1px;height:12px;margin-top:-6px;background:rgba(255,255,255,.16)}
+.trail .tsep.split{height:18px;margin-top:-9px;background:rgba(255,255,255,.34)}
+.trail .tul{position:absolute;left:0;bottom:4px;height:2px;width:8px;border-radius:2px;background:var(--ac);opacity:0;
+  transition:opacity .15s ease,translate .22s cubic-bezier(.22,1,.36,1),width .22s cubic-bezier(.22,1,.36,1)}
+.trail .tul.on{opacity:1}
+@media (prefers-reduced-motion:reduce){.trail,.trail .tul{transition:none}}
+.hud[data-wl=tokens] .readout{display:none}
 .hud.ghost{transition-duration:.12s,.2s,.3s,.45s,.3s,.2s,.3s,.35s,.3s,.3s,.3s,.3s,.45s,.45s}
+
+/* IN QUEUE: bigger + breathing glow */
+@keyframes aq-breathe{0%,100%{text-shadow:0 0 4px color-mix(in srgb,var(--tone) 40%,transparent)}50%{text-shadow:0 0 14px var(--tone)}}
+.hud.min[data-eye=radar]:not(.orb) .stext{font-size:14px;animation:aq-breathe 2.4s ease-in-out infinite}
+.hud.lite[data-eye=radar] .stext{animation:none}
+/* 8: crosshair opens up on hover */
+.hud .ring:hover .xh{scale:1.15}
+/* 9: border takes the state colour while running or auto-paused */
+.hud.run,.hud.alert{border-color:color-mix(in srgb,var(--tone) 55%,rgba(255,255,255,.1))}
+
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
@@ -575,6 +639,7 @@ function loadSettings(callback) {
         if (!SIZE_SCALE[settings.size]) settings.size = 'S';
         if (![0, 1, 2, 5].includes(settings.joinTimeoutMin)) settings.joinTimeoutMin = DEFAULTS.joinTimeoutMin;
         if (!SKINS.includes(settings.skin)) settings.skin = DEFAULTS.skin;
+        if (!WHEEL_LAYOUTS.includes(settings.wheelLayout)) settings.wheelLayout = DEFAULTS.wheelLayout;
         if (settings.effects !== 'lite') settings.effects = 'full';
         settings.score = settings.score !== false;
         settings.readyLate = settings.readyLate === true;
@@ -714,13 +779,13 @@ function createControlPanel() {
   const tipEl = h('div', 'tip');
   const undoEl = h('div', 'undo');
   const undoBtn = h('button', '', { textContent: 'UNDO' });
-  undoEl.append(h('span', '', { textContent: 'Settings reset' }), undoBtn);
+  const undoDrain = h('span', 'udrain');
+  undoEl.append(h('span', '', { textContent: 'Settings reset' }), undoBtn, undoDrain);
   const capEl = h('div', 'cap');
   const veil = h('div', 'veil'); // soft vignette behind the open wheel
-  const seam = h('div', 'seam'); // colour sweep along the border on a state change
   root.append(h('style', '', { textContent: HUD_CSS }), veil, hud, tipEl, undoEl, capEl);
 
-  // Caption above the HUD: why the bot auto-paused (stays until you resume or tap it away), or a short notice such as a score-sync problem
+  // Caption above the HUD: why the bot auto-paused (stays until you resume or tap it away), or a short notice
   let tempCap = '', tempCapTimer = null;
   const autoPaused = () => !!pauseReason && !isBotEnabled && /\(PAUSED\)$/.test(currentStatus.text);
   function showTempCap(text, ms = 5000) {
@@ -839,10 +904,9 @@ function createControlPanel() {
   // --- The wheel folds away on its own shortly after the cursor leaves ---
   let hovering = false;
   hud.addEventListener('mouseenter', () => { hovering = true; });
-  hud.addEventListener('mouseleave', () => {
-    hovering = false;
-    setTimeout(() => { if (!hovering && Date.now() > wheelKeep) closeRadial(); }, 1200);
-  });
+hud.addEventListener('mouseleave', () => {
+  hovering = false;
+});
 
   // Liquid glass: while the cursor is over the HUD, the highlight leans toward it; away from the HUD nothing moves
   let specRaf = 0, specEv = null;
@@ -888,7 +952,8 @@ function createControlPanel() {
     const vw = window.innerWidth;
     const r = t.getBoundingClientRect();
     const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
-    if (radialOpen && wheel && t.closest('.rb, .sb')) {
+    const textRow = radialOpen && wheel && wheel.lay === 'tokens';
+    if (radialOpen && wheel && !textRow && t.closest('.rb, .sb')) {
       // wheel tooltip: sits out past the option ring, in the direction of the icon, so it never covers the icons or their options
       const dx = r.left + r.width / 2 - wheel.ec.x, dy = r.top + r.height / 2 - wheel.ec.y, len = Math.hypot(dx, dy) || 1;
       const ux = dx / len, uy = dy / len;
@@ -905,8 +970,8 @@ function createControlPanel() {
     }
     tipEl.classList.remove('free');
     const left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), Math.max(8, vw - tw - 8));
-    const above = r.top - th - 8 >= 8;
-    const top = above ? r.top - th - 8 : r.bottom + 8;
+    const above = textRow ? !wheel.below : r.top - th - 8 >= 8; // text row: on the side away from the HUD
+    const top = above ? Math.max(8, r.top - th - 8) : r.bottom + 8;
     tipEl.classList.toggle('below', !above);
     tipEl.style.setProperty('--ax', `${r.left + r.width / 2 - left}px`);
     css(tipEl, { left: `${left}px`, top: `${top}px` });
@@ -918,7 +983,9 @@ function createControlPanel() {
     if (t === tipTarget) return;
     hideTip();
     if (!t) return;
-    if (radialOpen && !t.closest('.rb, .sb')) return; // while the wheel is open only its own tips show
+    if (radialOpen && wheel && wheel.lay === 'tokens' && subIdx >= 0 && t.closest('.rb')) return; // the choices sit where this tip would go
+    if (radialOpen && wheel && wheel.lay === 'tokens' && subIdx >= 0 && t.closest('.rb')) return; // the choices sit where this tip would go
+    if (radialOpen && !t.closest('.sb') && !(wheel && wheel.lay === 'tokens')) return; // while the wheel is open only the option tips show (the icons use the readout; the text row has none, so it keeps its tips)
     tipTarget = t;
     tipTimer = setTimeout(() => showTip(t), warm ? 0 : 300);
   });
@@ -929,10 +996,11 @@ function createControlPanel() {
     const t = e.target.closest('.rb, .sb');
     if (!t || !radialOpen || !t.matches(':focus-visible')) return;
     hideTip();
+    if (t.matches('.rb')) { setReadout(radBtns.indexOf(t)); return; }
     tipTarget = t;
     showTip(t);
   });
-  hud.addEventListener('focusout', hideTip);
+  hud.addEventListener('focusout', () => { hideTip(); if (typeof setReadout === 'function') setReadout(-1); });
 
   function makeStatusIcon(size) {
     const el = h('span');
@@ -970,20 +1038,21 @@ function createControlPanel() {
     };
   }
 
-  function pillWidth() {
+  function hudWidth() {
     if (hud.classList.contains('orb')) return 58; // ring 40 + padding 16 + border 2 = a perfect circle
-    // capsule: eye 36 + gap 9 + the wider of (label, readout row) + paddings
+    // the wider of the ring and the label
     const iconW = statusIcon.el.offsetWidth > 0 ? statusIcon.el.offsetWidth + 6 : 0;
     const lab = iconW + statusText.scrollWidth;
     const mk = [...meta.children].filter((c) => c.offsetWidth > 0);
     const mw = mk.reduce((sum, c) => sum + c.offsetWidth, 0) + Math.max(0, mk.length - 1) * 6;
-    return Math.max(120, Math.ceil(36 + 9 + Math.max(lab, mw) + 8 + 16 + 4));
+    // frameless label: its own width + the HUD's 1px border each side; never narrower than the ring and its outer arc
+    return Math.max(72, Math.ceil(Math.max(lab, mw) + 2));
   }
 
   function fitWidth(instant) {
     if (!hud.isConnected) return;
     if (instant) hud.style.transition = 'none';
-    hud.style.width = collapsed() ? `${pillWidth()}px` : '';
+    hud.style.width = collapsed() ? `${hudWidth()}px` : '';
     if (instant) { void hud.offsetWidth; hud.style.transition = ''; }
   }
 
@@ -995,15 +1064,25 @@ function createControlPanel() {
     const want = wantOrb();
     if (want === hud.classList.contains('orb')) return;
     if (reduceMotion || !hud.isConnected || !hud.classList.contains('min')) { hud.classList.toggle('orb', want); return; }
-    // coin flip: turn edge-on, swap orb <-> capsule, turn back
+    // Curved arc trajectory for pill-to-orb morphing
     flipping = true;
-    const turn = (a) => `perspective(520px) rotateY(${a}deg)`;
-    const out = inner.animate([{ transform: turn(0) }, { transform: turn(90) }], { duration: 120, easing: 'ease-in', fill: 'forwards' });
+    const out = inner.animate([
+      { transform: 'translate(0px, 0px) scale(1)', opacity: 1 },
+      { transform: 'translate(-14px, -8px) scale(0.91)', opacity: 0.8, offset: 0.5 },
+      { transform: 'translate(0px, 0px) scale(1)', opacity: 1 }
+    ], { duration: 340, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+
+    const toggleTimer = setTimeout(() => {
+      hud.classList.toggle('orb', wantOrb());
+      fitWidth();
+    }, 170);
+
     out.onfinish = () => {
+      clearTimeout(toggleTimer);
       hud.classList.toggle('orb', wantOrb());
       flipping = false;
       fitWidth();
-      inner.animate([{ transform: turn(-90) }, { transform: turn(0) }], { duration: 220, easing: 'ease-out' });
+      ring.animate([{ scale: '1' }, { scale: '1.05', offset: 0.45 }, { scale: '1' }], { duration: 300, easing: 'ease-out' }); // lands with one small settle
       out.cancel();
     };
   }
@@ -1074,11 +1153,12 @@ function createControlPanel() {
     if (e.target.closest('.rb, .sb')) return;           // radial buttons handle themselves
     if (longPressed) { longPressed = false; return; }  // the click that ends a long-press
     if (radialOpen) { closeRadial(); return; }
+    if (!reduceMotion) ring.animate([{ scale: 1 }, { scale: '1.15 0.8', offset: 0.3 }, { scale: 1 }], { duration: 320, easing: SPRING });
     toggleBot();
     learn('tap');
   });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
-  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<defs><radialGradient id="aq-lens"><stop offset="0" stop-color="#000" stop-opacity=".02"/><stop offset="1" stop-color="#000" stop-opacity=".42"/></radialGradient></defs><circle class="lens" cx="14" cy="14" r="8" fill="url(#aq-lens)"/><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="xh"><circle cx="14" cy="14" r="5.4"/><path d="M14 6.6v3.6M14 17.8v3.6M6.6 14h3.6M17.8 14h3.6"/></g><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="1.2"/></g></g><text class="count" x="14" y="14"></text></svg>`;
+  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true">${tickMarks}<circle class="tmo" cx="14" cy="14" r="15.6" pathLength="100" transform="rotate(-90 14 14)"/><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="xh"><circle cx="14" cy="14" r="5.4"/><path d="M14 6.6v3.6M14 17.8v3.6M6.6 14h3.6M17.8 14h3.6"/></g><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="1.2"/></g></g><text class="count" x="14" y="14"></text><text class="count" x="14" y="14"></text></svg>`;
   const rad = h('div', 'rad');
   ring.append(rad);
   // wheel track (a faint arc under the icons) and aim ray (eye -> cursor while you hold)
@@ -1093,13 +1173,16 @@ function createControlPanel() {
     p.style.opacity = '0';
     return p;
   };
-  const trackHot = mkTrack('hot'), trackConn = mkTrack('conn'); // hot: glow under the aimed icon; conn: rail linking an icon to its options
-  trackHot.style.strokeDasharray = '12 200';
-  trackHot.style.strokeDashoffset = '0';
+  const trackDiv = mkTrack('div'); // thin divider between the bot settings and the look settings
+  const trackConn = mkTrack('conn'); // rail linking an icon to its options
   trackConn.style.strokeDashoffset = '100';
-  trackSvg.append(trackPath, trackHot, trackConn);
+  trackSvg.append(trackPath, trackDiv, trackConn);
   const ray = h('div', 'ray');
-  rad.append(trackSvg, ray);
+  // text row (tokens layout): frosted rail behind the tokens, hairline dividers and the gliding accent underline
+  const trail = h('div', 'trail');
+  const tokUl = h('div', 'tul');
+  trail.append(tokUl);
+  rad.append(trail, trackSvg, ray);
   const ticks = [...ring.querySelectorAll('.tick')];
   const pulseDot = ring.querySelector('.pupil');
   const pupilGroup = ring.querySelector('.pgroup');
@@ -1109,6 +1192,7 @@ function createControlPanel() {
   const haloEl = ring.querySelector('.halo');
   const countEl = ring.querySelector('.count');
   const xhEl = ring.querySelector('.xh');
+  const tmoEl = ring.querySelector('.tmo');
 
   const statusWrap = h('div', 'status');
   const statusIcon = makeStatusIcon(12);
@@ -1121,6 +1205,7 @@ function createControlPanel() {
   statusWrap.addEventListener('click', (e) => {
     if (!pauseReason || isBotEnabled) return;
     e.stopPropagation();
+    if (!reduceMotion) chip.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-16px) scale(.6)' }], { duration: 170, easing: 'ease-in' }); // the label folds up into the ring
     pauseReason = null;
     renderToggleState();
     sleep();
@@ -1146,11 +1231,13 @@ function createControlPanel() {
 
   const meta = h('div', 'meta');
   meta.append(arTag, hdrTimer);
-  header.append(ring, statusWrap, meta);
+  const chip = h('div', 'chip'); // collapsed: the small label chip under the ring (display:contents when the HUD is open)
+  chip.append(statusWrap, meta);
+  header.append(ring, chip);
 
   // --- Crosshair: the dot follows the cursor ---
   let eyeAt = 0, eyeRect = null, eyeRectAt = 0, eyeX = 0, eyeY = 0, recentreTimer = null, glanceUntil = 0;
-  const scripted = () => /^(radar|scan|away)$/.test(hud.dataset.eye); // faces that animate the pupil themselves
+  const scripted = () => /^(scan|away)$/.test(hud.dataset.eye);
   const gazing = () => isBotEnabled && !reduceMotion && currentStatus.text === 'READY UP (MANUAL)';
 
   // Point the dot at (x, y); the crosshair drifts a little less, for depth
@@ -1216,6 +1303,11 @@ function createControlPanel() {
       { duration: 520, easing: 'ease-out', composite: 'add' }
     );
   }
+
+  function lockOn() {
+  if (reduceMotion) return;
+  xhEl.animate([{ scale: 1.5, rotate: '-45deg', opacity: 0.3 }, { scale: 0.8, rotate: '0deg', offset: 0.6 }, { scale: 1, opacity: 1 }], { duration: 420, easing: 'ease-out' });
+}
 
   // --- Hotkey: Alt+Q ---
   function hotkey(e) {
@@ -1358,7 +1450,7 @@ function createControlPanel() {
     const eye = eyeState();
     if (hud.dataset.eye !== eye) {
       hud.dataset.eye = eye;
-      if (/^(radar|scan|away)$/.test(eye)) resetEye();
+      if (/^(scan|away)$/.test(eye)) resetEye();
       eyeX = eyeY = 0;
     }
     syncNudge();
@@ -1376,16 +1468,14 @@ function createControlPanel() {
     if (flash) {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
       if (!reduceMotion) {
-        // label: wide letter-spacing tightens while a clip wipes it in left to right; a tone underline sweeps under it
-        statusText.animate([{ opacity: 0, letterSpacing: '.22em', clipPath: 'inset(0 100% 0 0)' }, { opacity: 1, clipPath: 'inset(0 0 0 0)' }], { duration: 320, easing: 'ease-out' });
-        statusText.animate([{ clipPath: 'inset(0 100% 0 0)', opacity: 1 }, { clipPath: 'inset(0 0 0 0)', opacity: 1, offset: 0.5 }, { clipPath: 'inset(0 0 0 100%)', opacity: 1 }], { duration: 650, easing: 'ease-in-out', pseudoElement: '::after' });
-        seam.animate([{ opacity: 1, clipPath: 'inset(0 100% 0 0)' }, { opacity: 1, clipPath: 'inset(0 0 0 0)', offset: 0.55 }, { opacity: 0, clipPath: 'inset(0 0 0 0)' }], { duration: 750, easing: 'ease-in-out' });
-        if (hud.classList.contains('min')) hud.animate([{ scale: '1' }, { scale: '1.04 0.96', offset: 0.35 }, { scale: '1' }], { duration: 360, easing: 'ease-out' });
+        // label + underline: slide in together, the line draws out from the centre
+        statusWrap.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: SPRING_SOFT }); // label and its line slide in as one
+        statusWrap.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 380, delay: 90, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards', pseudoElement: '::after' }); // the line draws out from the centre
       }
       if (currentStatus.text === 'MATCH FINISHED') finishFill();
       else if (!/PAUSED|STANDBY/.test(currentStatus.text)) sweep(tone);
       if (currentStatus.text === 'IN QUEUE' && !reduceMotion) ring.animate([{ transform: 'scale(1)' }, { transform: 'scale(.72)', offset: 0.35 }, { transform: 'scale(1.1)', offset: 0.7 }, { transform: 'scale(1)' }], { duration: 480, easing: 'ease-out' });
-      if (/READY UP|READIED/.test(currentStatus.text)) dilate();
+      if (/READY UP|READIED/.test(currentStatus.text)) { dilate(); lockOn(); }
     }
     placeCap();
   }
@@ -1475,6 +1565,7 @@ function createControlPanel() {
     let urgent = false;
     let lit = 0;
     let frac = 1;
+    let arcF = null; // exact fraction for the outer arc (null = no countdown running)
     let hold = false; // the calm re-queue wait: the ring fills instead of draining and the urgent final-10s digit stays out of it
     if (currentStatus.text === 'REQUEUEING' && requeueUntil > Date.now()) {
       // re-queue hold: counts down the wait before Play is clicked again; the ring fills as the wait passes
@@ -1484,6 +1575,7 @@ function createControlPanel() {
       lit = Math.ceil(Math.max(0, Math.min(1, 1 - ms / REQUEUE_MS)) * TICKS);
       frac = 1; // queue colour, not the join-timeout urgency colours
       hold = true;
+      arcF = Math.max(0, Math.min(1, 1 - ms / REQUEUE_MS));
     } else if (readyLeft !== null) {
       // Ready Up window: the ring drains with the site's own 30s countdown, and the last 10s show as a big digit
       secs = Math.max(0, Math.ceil(readyLeft));
@@ -1491,15 +1583,28 @@ function createControlPanel() {
       urgent = secs <= READY_LEFT_S;
       const f = Math.max(0, Math.min(1, readyLeft / READY_WINDOW_S));
       lit = Math.ceil(f * TICKS);
+      arcF = f;
       frac = Math.round(f * 20) / 20;
     } else if (joinDeadline !== null) {
       const ms = joinDeadline - Date.now();
       secs = Math.max(0, Math.ceil(ms / 1000));
       text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
       urgent = secs <= 10;
+      arcF = Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000)));
       lit = Math.ceil(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * TICKS);
       frac = Math.round(Math.max(0, Math.min(1, ms / (settings.joinTimeoutMin * 60000))) * 20) / 20;
     }
+    if (arcF !== null) {
+      const want = `${(arcF * 100).toFixed(1)} 100`;
+      if (!tmoEl.classList.contains('on') && !reduceMotion) { // a countdown just started: the arc draws itself in
+        tmoEl.style.transition = 'none';
+        tmoEl.style.strokeDasharray = want;
+        void tmoEl.getBoundingClientRect();
+        tmoEl.style.transition = '';
+        tmoEl.animate([{ strokeDasharray: '0 100' }, { strokeDasharray: want }], { duration: 550, easing: 'ease-out' });
+      } else tmoEl.style.strokeDasharray = want;
+    }
+    tmoEl.classList.toggle('on', arcF !== null);
     const slow = manualSince > 0 && Date.now() - manualSince > 20000;
     if (slow !== slowReady) { slowReady = slow; setTone(currentTone()); }
     // (the countdown ring and digit below carry the urgency)
@@ -1528,6 +1633,7 @@ function createControlPanel() {
     }
     if (!force && text === lastTimerKey) return;
     lastTimerKey = text;
+    if (!reduceMotion && urgent && !hold && arcF !== null && hud.classList.contains('min')) tmoEl.animate([{ strokeWidth: 1.1 }, { strokeWidth: 2.4, offset: 0.3 }, { strokeWidth: 1.1 }], { duration: 420, easing: 'ease-out' }); // one small swell per second
 
     // the clock only shows while the join timeout or the re-queue wait is counting down
     hdrTimer.hidden = !text;
@@ -1575,12 +1681,15 @@ function createControlPanel() {
     renderReadyState();
   };
   const setSkin = (v, from) => { saveSettings({ skin: v }); skinReveal(from); };
-  const RESET_KEYS = ['autoReady', 'readyLate', 'size', 'joinTimeoutMin', 'skin', 'effects', 'score'];
-  let undoSnap = null, undoTimer = null, undoShowTimer = null;
+  const syncLayoutAttr = () => { const v = WHEEL_LAYOUTS.includes(settings.wheelLayout) ? settings.wheelLayout : 'wheel'; if (hud.dataset.wl !== v) hud.dataset.wl = v; };
+  const setWheelLayout = (v) => { saveSettings({ wheelLayout: v }); syncLayoutAttr(); if (radialOpen) { closeSub(); layoutWheel(); refreshRadial(); } };
+  const RESET_KEYS = ['autoReady', 'readyLate', 'size', 'joinTimeoutMin', 'skin', 'effects', 'score', 'wheelLayout'];
+  let undoSnap = null, undoTimer = null, undoShowTimer = null, undoDrainAnim = null;
   function hideUndo() {
     clearTimeout(undoTimer);
     clearTimeout(undoShowTimer);
     undoSnap = null;
+    if (undoDrainAnim) undoDrainAnim.cancel();
     undoEl.classList.remove('show');
   }
   function showUndo() {
@@ -1591,11 +1700,14 @@ function createControlPanel() {
     css(undoEl, { left: `${left}px`, top: `${top}px` });
     undoEl.style.setProperty('--ac', getComputedStyle(hud).getPropertyValue('--ac').trim() || '#7dd3fc');
     undoEl.classList.add('show');
+    if (undoDrainAnim) undoDrainAnim.cancel();
+    if (!reduceMotion) undoDrainAnim = undoDrain.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: 6000, easing: 'linear', fill: 'forwards' });
     clearTimeout(undoTimer);
     undoTimer = setTimeout(hideUndo, 6000);
   }
   function applyBack(patch) {
     saveSettings(patch);
+    syncLayoutAttr();
     isAutoReadyEnabled = settings.autoReady;
     joinDeadline = null;
     refresh();
@@ -1622,7 +1734,12 @@ function createControlPanel() {
     liquid: 'linear-gradient(135deg,#d7f0ff,#4f7399)',
     minimal: 'linear-gradient(#1a2029,#1a2029)',
   };
-  const WHEEL_R1 = 104, WHEEL_R2 = 150; // icon ring / option ring radius in HUD px (the HUD size scale is applied on top)
+  // icon ring / option ring radius in HUD px (the HUD size scale is applied on top); they follow the chosen wheel layout
+  const LAYOUT_GEO = {
+    wheel:  { r1: 104, r2: 150, hw: 28, hh: 38, min: 22, max: 40 }, // icons on an arc, value text under each
+    tokens: { r1: 0,   r2: 0,   hw: 0,  hh: 0,  min: 0,  max: 0 },  // a row of text under (or above) the HUD
+  };
+  let WHEEL_R1 = LAYOUT_GEO.wheel.r1, WHEEL_R2 = LAYOUT_GEO.wheel.r2;
   const toRad = (d) => (d * Math.PI) / 180;
   const wrap180 = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
   let subIdx = -1, subOpenTimer = null, subCloseTimer = null; // sub-ring: which icon has its options fanned out
@@ -1647,6 +1764,10 @@ function createControlPanel() {
     { icon: 'size', name: 'Size', ring: true, sub: { cur: () => settings.size, set: (v) => { if (v === 'reset') { resetAll(); closeRadial(); } else setSize(v); },
       opts: [['S', 'Small'], ['M', 'Medium'], ['L', 'Large']].map(([v, tip]) => ({ v, t: v, lab: v, tip }))
         .concat([{ v: 'reset', t: '\u21ba', lab: 'Reset', tip: 'Click to reset everything', reset: true }]) } },
+    { icon: 'layout', name: 'Layout', sub: { cur: () => settings.wheelLayout, set: (v) => setWheelLayout(v),
+      opts: [
+        { v: 'wheel', t: 'Arc', lab: 'Arc', tip: 'Icons on an arc' },
+        { v: 'tokens', t: 'Text', lab: 'Text', tip: 'A line of text under the HUD' }] } },
   ];
   const curShort = (it) => { const o = it.sub.opts.find((x) => x.v === it.sub.cur()) || it.sub.opts[0]; return o.short || o.t || o.lab; };
   const curLab = (it) => (it.sub.opts.find((o) => o.v === it.sub.cur()) || it.sub.opts[0]).lab;
@@ -1663,24 +1784,61 @@ function createControlPanel() {
     el.prepend(rp);
     rp.animate([{ transform: 'scale(1)', opacity: 0.9 }, { transform: 'scale(2.1)', opacity: 0 }], { duration: 520, easing: 'ease-out' }).onfinish = () => rp.remove();
   }
-  // Glow on the track under the aimed icon (-1 = none)
+  // Centre readout: the aimed setting's name and value, just outside the HUD (replaces the hover tooltip on the wheel icons)
+  let readoutTimer = null;
+  function setReadout(i, ms) {
+    clearTimeout(readoutTimer);
+    if (i < 0 || !radialOpen || !radBtns || !radBtns[i]) { readout.classList.remove('on'); return; }
+    readout.textContent = (radBtns[i].dataset.tip || '').replace(': ', ' \u00b7 ');
+    const flip = hud.getBoundingClientRect().top < 56; // near the top of the screen: show it underneath instead
+    readout.style.top = flip ? 'calc(100% + 8px)' : 'auto';
+    readout.style.bottom = flip ? 'auto' : 'calc(100% + 8px)';
+    readout.classList.add('on');
+    if (ms) readoutTimer = setTimeout(() => readout.classList.remove('on'), ms);
+  }
+  // Aimed icon (-1 = none): updates the centre readout; in the text row the accent underline glides under that token
+  let tokHover = -1;
+  function updateUl(snap) {
+    const i = tokHover >= 0 ? tokHover : subIdx; // while its choices are open the token keeps the line
+    if (i < 0 || !wheel || wheel.lay !== 'tokens' || !radialOpen || !wheel.ws || !wheel.ws[i]) { tokUl.classList.remove('on'); return; }
+    const fresh = !tokUl.classList.contains('on');
+    const quick = fresh || snap; // appearing (or re-laid-out): jump to the spot, then fade in
+    if (quick) tokUl.style.transition = 'none';
+    tokUl.style.translate = `${wheel.xs[i] - wheel.ws[i] / 2 + 6 - wheel.railL}px 0`;
+    tokUl.style.width = `${Math.max(8, wheel.ws[i] - 12)}px`;
+    if (quick) { void tokUl.offsetWidth; tokUl.style.transition = ''; }
+    tokUl.classList.add('on');
+  }
   function aimTrack(i) {
-    if (i < 0 || !wheel) { trackHot.style.opacity = '0'; return; }
-    const f = (wheel.angles[i] - wheel.a0) / (wheel.a1 - wheel.a0);
-    trackHot.style.strokeDashoffset = String(-(f * 100 - 6));
-    trackHot.style.opacity = '1';
+    setReadout(i);
+    tokHover = i;
+    updateUl();
   }
 
+  // Hold an icon: its full list of choices opens. A plain tap still cycles to the next value.
+  const holdState = RADIAL.map(() => ({ t: null, fired: false }));
+  function bindHold(el, i) {
+    const st = holdState[i];
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      st.fired = false;
+      clearTimeout(st.t);
+      st.t = setTimeout(() => { st.fired = true; openSub(i, true); }, 420);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => el.addEventListener(ev, () => clearTimeout(st.t)));
+  }
   radBtns = RADIAL.map((it, i) => {
     const b = h('button', 'rb');
     b.innerHTML = svgIcon(ICONS[it.icon]);
     b.append(h('span', 'rv')); // the current value, written under the icon
     b.style.setProperty('--i', String(i));
+    bindHold(b, i);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (holdState[i].fired) { holdState[i].fired = false; return; } // the hold already opened the choices
       if (it.ring) { if (subIdx === i) closeSub(); else openSub(i); return; } // Skin / Size: one tap opens the choices
       closeSub(); // a ring from another icon never stays open behind this tap
-      cycle(it); refreshRadial(); flashTip(b, `${it.name}: ${curLab(it)}`, 1400, it.icon); ripple(b); // everything else: one tap changes it and says what it changed to
+      cycle(it); refreshRadial(); setReadout(i, 1400); ripple(b); // everything else: one tap changes it and says what it changed to
       if (!reduceMotion) b.animate([{ scale: 1 }, { scale: 1.12 }, { scale: 1 }], { duration: 220, easing: 'ease-out' });
     });
     b.addEventListener('pointerenter', () => clearTimeout(subCloseTimer));
@@ -1691,7 +1849,26 @@ function createControlPanel() {
     return b;
   });
 
-  // The sub-ring: four reusable option buttons (Timeout has four); positions are set when it opens
+  // A thin ring marks the current choice and glides to the new one when you pick
+  const selRing = h('span', 'selring');
+  rad.append(selRing);
+  function moveSelRing() {
+    if (subIdx < 0) { selRing.classList.remove('on'); return; }
+    const s = RADIAL[subIdx].sub, cur = s.cur();
+    const j = subBtns.findIndex((b, k) => !!s.opts[k] && s.opts[k].v === cur);
+    if (j < 0) { selRing.classList.remove('on'); return; }
+    const b = subBtns[j], first = !selRing.classList.contains('on');
+    if (first) selRing.style.transition = 'none'; // first appearance: no glide from wherever it was last
+    selRing.style.setProperty('--sx', b.style.getPropertyValue('--x'));
+    selRing.style.setProperty('--sy', b.style.getPropertyValue('--y'));
+    selRing.style.width = `${b.offsetWidth + 8}px`;
+    selRing.style.height = `${b.offsetHeight + 8}px`;
+    selRing.style.borderRadius = b.classList.contains('sw') ? '50%' : '18px';
+    if (first) { void selRing.offsetWidth; selRing.style.transition = ''; }
+    selRing.classList.add('on');
+  }
+
+  // The sub-ring: four reusable option buttons (Timeout and Size have four); positions are set when it opens
   const subBtns = [0, 1, 2, 3].map((j) => {
     const b = h('button', 'sb');
     b.style.setProperty('--j', String(j));
@@ -1722,28 +1899,75 @@ function createControlPanel() {
     return best.len ? best : { start: 180, len: 180 };
   }
 
+  // Text row layout: the settings are a line of tappable text under the HUD (above it when there is no room below)
+  function layoutTokens(ec) {
+    const vw = document.documentElement.clientWidth - Math.max(0, edgeR(panelR) - 12), vh = document.documentElement.clientHeight, m = 8;
+    const hr = hud.getBoundingClientRect();
+    const widths = radBtns.map((b) => b.offsetWidth || 56), gap = 6;
+    const total = widths.reduce((a, w) => a + w, 0) + gap * (widths.length - 1);
+    const left = Math.max(m, Math.min(vw - m - total, ec.x - total / 2));
+    const below = hr.bottom + 8 + 24 + 40 < vh; // room for the row and the choices beneath it
+    const y = below ? hr.bottom + 8 + 11 : hr.top - 8 - 11;
+    wheel = { ec, k: 1, step: 30, angles: RADIAL.map(() => 0), lay: 'tokens', rad: RADIAL.map(() => 0), outerR: 0, arcB: { start: 0, len: 0 }, below, rowY: y, xs: [] };
+    let x = left;
+    radBtns.forEach((b, i) => {
+      wheel.xs[i] = x + widths[i] / 2;
+      b.style.setProperty('--x', `${Math.round(x - ec.x)}px`); // left edge of this token, relative to the eye
+      b.style.setProperty('--y', `${Math.round(y - ec.y)}px`);
+      b.style.setProperty('--lx', '0');
+      b.style.setProperty('--ly', '1');
+      x += widths[i] + gap;
+    });
+    trackPath.setAttribute('d', ''); trackDiv.setAttribute('d', '');
+    // the frosted rail: a little wider than the row, drawn out from the eye's x position
+    const railL = left - 18, railW = total + 36, fromEye = Math.max(0, Math.min(railW, ec.x - railL));
+    wheel.ws = widths;
+    wheel.railL = railL;
+    trail.style.translate = `${railL - ec.x}px ${y - ec.y - 15}px`;
+    trail.style.width = `${railW}px`;
+    trail.style.setProperty('--cl', `${fromEye}px`);
+    trail.style.setProperty('--cr', `${railW - fromEye}px`);
+    trail.querySelectorAll('.tsep').forEach((d) => d.remove());
+    const grpAt = RADIAL.findIndex((it) => it.ring); // the look settings (Skin, Size, Layout) start here
+    for (let i = 0; i < widths.length - 1; i++) {
+      const sep = h('div', i + 1 === grpAt ? 'tsep split' : 'tsep');
+      sep.style.left = `${wheel.xs[i] + widths[i] / 2 + gap / 2 - railL}px`;
+      trail.append(sep);
+    }
+    updateUl(true);
+  }
+
   function layoutWheel() {
+    syncLayoutAttr();
+    const lay = WHEEL_LAYOUTS.includes(settings.wheelLayout) ? settings.wheelLayout : 'wheel', G = LAYOUT_GEO[lay];
+    WHEEL_R1 = G.r1;
+    WHEEL_R2 = G.r2;
     const r = ring.getBoundingClientRect();
     rad.style.scale = String(1 / hudScale()); // the wheel keeps the same real size whatever the HUD size (S / M / L)
     const k = 1;
     const ec = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    // the eye sits at the left of the capsule: never open the ring over the capsule (directions pointing right)
-    const skip = hud.classList.contains('orb') ? null : (d) => Math.cos(toRad(d)) > 0.35;
+    // the label chip sits under the ring: never open the wheel over it (directions pointing down)
+    const skip = hud.classList.contains('orb') ? null : (d) => Math.sin(toRad(d)) > 0.6;
+    if (lay === 'tokens') { layoutTokens(ec); return; }
     const gaps = RADIAL.length - 1;
-    const A = freeArc(ec, k, WHEEL_R1, 28, 38, skip); // 38 tall: icon + the value text under it
-    // 40 degrees apart at most. When the free arc is short (the orb in a bottom corner) the icons squeeze closer, down to 22,
-    // instead of spilling past the screen edge where their value text would be cut off
-    const step = Math.max(22, Math.min(40, A.len / gaps));
-    const start = A.start + Math.max(0, (A.len - gaps * step) / 2);
-    const angles = RADIAL.map((_, i) => start + i * step);
-    wheel = { ec, k, step, angles, arcB: freeArc(ec, k, WHEEL_R2, 29, 23, skip) };
+    const A = freeArc(ec, k, WHEEL_R1, G.hw, G.hh, skip); // the wheel layout is 38 tall: icon + the value text under it
+    // 40 degrees apart at most. When the free arc is short (the orb in a bottom corner) the icons squeeze closer, down to the
+    // layout's minimum, instead of spilling past the screen edge where their value text would be cut off
+    const grp = RADIAL.findIndex((x) => x.ring), GAP = grp > 0 ? 8 : 0; // a small extra gap where the look settings (Skin, Size, Layout) begin
+    const step = Math.max(G.min, Math.min(G.max, (A.len - GAP) / gaps));
+    const start = A.start + Math.max(0, (A.len - gaps * step - GAP) / 2);
+    const angles = RADIAL.map((_, i) => start + i * step + (grp > 0 && i >= grp ? GAP : 0));
+    wheel = { ec, k, step, angles, lay, rad: angles.map(() => WHEEL_R1), outerR: WHEEL_R1 + 18, arcB: freeArc(ec, k, WHEEL_R2, 29, 23, skip) };
     // the track: a faint arc just past the first and last icon
     const P = (a) => `${(Math.cos(toRad(a)) * WHEEL_R1).toFixed(1)} ${(Math.sin(toRad(a)) * WHEEL_R1).toFixed(1)}`;
     const a0 = angles[0] - 5, a1 = angles[gaps] + 5;
     wheel.a0 = a0;
     wheel.a1 = a1;
     trackPath.setAttribute('d', `M${P(a0)}A${WHEEL_R1} ${WHEEL_R1} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${P(a1)}`);
-    trackHot.setAttribute('d', trackPath.getAttribute('d'));
+    if (grp > 0) {
+      const dm = (angles[grp - 1] + angles[grp]) / 2, cx = Math.cos(toRad(dm)), cy = Math.sin(toRad(dm));
+      trackDiv.setAttribute('d', `M${(cx * (WHEEL_R1 - 15)).toFixed(1)} ${(cy * (WHEEL_R1 - 15)).toFixed(1)}L${(cx * (WHEEL_R1 + 15)).toFixed(1)} ${(cy * (WHEEL_R1 + 15)).toFixed(1)}`);
+    } else trackDiv.setAttribute('d', '');
     radBtns.forEach((b, i) => {
       b.style.setProperty('--x', `${Math.round(Math.cos(toRad(angles[i])) * WHEEL_R1)}px`);
       b.style.setProperty('--y', `${Math.round(Math.sin(toRad(angles[i])) * WHEEL_R1)}px`);
@@ -1758,14 +1982,16 @@ function createControlPanel() {
     if (subIdx < 0) return;
     const s = RADIAL[subIdx].sub, cur = s.cur();
     subBtns.forEach((b, j) => b.classList.toggle('cur', !!s.opts[j] && s.opts[j].v === cur));
+    moveSelRing();
   }
 
   // Options sit on a second ring outside the icons, evenly spaced (~44px), centred on their icon as far as the screen allows
-  function openSub(i) {
-    if (!radialOpen || !wheel || subIdx === i || !RADIAL[i].sub || !RADIAL[i].ring) return;
+  function openSub(i, force) { // force: opened by holding an icon, so it works for every setting, not just Skin / Size / Layout
+    if (!radialOpen || !wheel || subIdx === i || !RADIAL[i].sub || (!RADIAL[i].ring && !force)) return;
     const s = RADIAL[i].sub, n = s.opts.length, A = wheel.arcB;
     clearTimeout(subCloseTimer);
     subIdx = i;
+    updateUl();
     let delta = (2 * Math.asin(25 / WHEEL_R2) * 180) / Math.PI;
     if ((n - 1) * delta > A.len) delta = A.len / (n - 1);
     const span = (n - 1) * delta, mid = A.start + A.len / 2, pa = wheel.angles[i];
@@ -1780,8 +2006,8 @@ function createControlPanel() {
       b.classList.toggle('shown', !!o);
       if (!o) return;
       const a = toRad(mid + dc + (j - (n - 1) / 2) * delta);
-      b.style.setProperty('--px', `${Math.round(Math.cos(toRad(pa)) * WHEEL_R1)}px`); // starts at its icon...
-      b.style.setProperty('--py', `${Math.round(Math.sin(toRad(pa)) * WHEEL_R1)}px`);
+      b.style.setProperty('--px', `${Math.round(Math.cos(toRad(pa)) * wheel.rad[i])}px`); // starts at its icon...
+      b.style.setProperty('--py', `${Math.round(Math.sin(toRad(pa)) * wheel.rad[i])}px`);
       b.style.setProperty('--x', `${Math.round(Math.cos(a) * WHEEL_R2)}px`);          // ...and fans out to here
       b.style.setProperty('--y', `${Math.round(Math.sin(a) * WHEEL_R2)}px`);
       b.textContent = o.t;
@@ -1789,6 +2015,22 @@ function createControlPanel() {
       b.style.backgroundImage = o.bg || '';
       b.dataset.tip = b.ariaLabel = o.tip;
     });
+    if (wheel.lay === 'tokens') { // text row: the choices form a short row beneath (or above) the token that was held
+      const ws = subBtns.map((b, j) => (s.opts[j] ? b.offsetWidth || 44 : 0)), gap = 8;
+      const total = ws.reduce((a, w) => a + w, 0) + gap * (n - 1);
+      const vw = document.documentElement.clientWidth - Math.max(0, edgeR(panelR) - 12);
+      let x = Math.max(8, Math.min(vw - 8 - total, wheel.xs[i] - total / 2));
+      const y = wheel.rowY + (wheel.below ? 1 : -1) * 34;
+      subBtns.forEach((b, j) => {
+        if (!s.opts[j]) return;
+        b.style.setProperty('--x', `${Math.round(x + ws[j] / 2 - wheel.ec.x)}px`);
+        b.style.setProperty('--y', `${Math.round(y - wheel.ec.y)}px`);
+        b.style.setProperty('--px', `${Math.round(wheel.xs[i] - wheel.ec.x)}px`);
+        b.style.setProperty('--py', `${Math.round(wheel.rowY - wheel.ec.y)}px`);
+        x += ws[j] + gap;
+      });
+      trackConn.setAttribute('d', '');
+    }
     radBtns.forEach((b, k) => b.classList.toggle('parent', k === i));
     hud.classList.add('sub-open');
     refreshSub();
@@ -1799,10 +2041,12 @@ function createControlPanel() {
     clearTimeout(subCloseTimer);
     if (subIdx < 0) return;
     subIdx = -1;
+    updateUl();
     hud.classList.remove('sub-open');
     trackConn.style.strokeDashoffset = '100';
     trackConn.style.opacity = '0';
     subBtns.forEach((b) => b.classList.remove('shown', 'aim'));
+    selRing.classList.remove('on');
     radBtns.forEach((b) => b.classList.remove('parent'));
   }
 
@@ -1834,7 +2078,7 @@ function createControlPanel() {
     it.sub.set(o.v, subBtns[j]);
     if (o.reset) { closeSub(); return; } // the wheel folds away and the Undo pill takes over
     refreshRadial();
-    flashTip(radBtns[p], `${it.name}: ${curLab(it)}`, 1400, it.icon);
+    setReadout(p, 1400);
     ripple(radBtns[p]);
     closeSub();
   }
@@ -1850,6 +2094,7 @@ function createControlPanel() {
 
   function refreshRadial() {
     if (!radBtns) return;
+    syncLayoutAttr();
     radBtns.forEach((b, i) => {
       const it = RADIAL[i];
       const warn = it.icon === 'trophy' && scoreIssue && settings.score;
@@ -1858,7 +2103,7 @@ function createControlPanel() {
       if (rv.textContent !== nv) { // the value rolls in from above
         const had = rv.textContent;
         rv.textContent = nv;
-        if (had && radialOpen && !reduceMotion) rv.animate([{ transform: 'translateY(-7px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 240, easing: 'ease-out' });
+        if (had && radialOpen && !reduceMotion) rv.animate([{ transform: 'translateY(-7px) scale(.85)', opacity: 0 }, { transform: 'scale(1.2)', opacity: 1, offset: 0.55 }, { transform: 'none', opacity: 1 }], { duration: 300, easing: 'ease-out' });
       }
       const st = it.state && it.state();
       b.classList.toggle('on', st === 'on' && !warn);
@@ -1866,6 +2111,7 @@ function createControlPanel() {
       b.classList.toggle('warn', warn);
       if (tipTarget === b) showTip(b);
     });
+    if (radialOpen && wheel && wheel.lay === 'tokens') layoutWheel(); // token widths follow their values
     // the eye's own tooltip doubles as a settings summary
     const ready = RADIAL.find((x) => x.icon === 'check'), to = RADIAL.find((x) => x.icon === 'timer');
     tipSummary = `\nReady ${curLab(ready)} \u00b7 Timeout ${curShort(to)} \u00b7 Score ${settings.score ? 'On' : 'Off'}\n${SKIN_NAMES[settings.skin]} \u00b7 Size ${settings.size}`;
@@ -1900,7 +2146,9 @@ function createControlPanel() {
     radBtns.forEach((b) => b.style.removeProperty('--prox'));
     hud.classList.remove('rad-open', 'aiming', 'settled');
     veil.classList.remove('on');
-    trackHot.style.opacity = '0';
+    tokHover = -1;
+    tokUl.classList.remove('on');
+    setReadout(-1);
     placeCap();
   }
 
@@ -1921,6 +2169,7 @@ function createControlPanel() {
     if (!wheel) return -1;
     const dx = x - wheel.ec.x, dy = y - wheel.ec.y;
     if (Math.hypot(dx, dy) < Math.max(12, 18 * wheel.k)) return -1;
+    if (wheel.lay === 'tokens') return -1; // the text row is tapped, not flicked
     const a = (Math.atan2(dy, dx) * 180) / Math.PI;
     let best = -1, bd = wheel.step * 0.75;
     wheel.angles.forEach((t, i) => {
@@ -1929,7 +2178,7 @@ function createControlPanel() {
     });
     return best;
   }
-  const outerZone = (x, y) => !!wheel && subIdx >= 0 && Math.hypot(x - wheel.ec.x, y - wheel.ec.y) > (WHEEL_R1 + 18) * wheel.k; // out among the options
+  const outerZone = (x, y) => !!wheel && subIdx >= 0 && wheel.outerR > 0 && Math.hypot(x - wheel.ec.x, y - wheel.ec.y) > wheel.outerR * wheel.k; // out among the options
   let aimIdx = -2; // the icon the wheel is pointing at (so the dwell timer only restarts when that changes)
   window.addEventListener('pointermove', (e) => {
     if (!wheelHeld || !radBtns || !wheel) return;
@@ -1967,7 +2216,7 @@ function createControlPanel() {
     if (outer) return;
     const i = wheelIndex(e.clientX, e.clientY);
     if (i < 0) return;
-    if (RADIAL[i].ring) { cycle(RADIAL[i]); refreshRadial(); flashTip(radBtns[i], `${RADIAL[i].name}: ${curLab(RADIAL[i])}`, 1400, RADIAL[i].icon); ripple(radBtns[i]); } // released on Skin / Size: step to the next choice
+    if (RADIAL[i].ring) { cycle(RADIAL[i]); refreshRadial(); setReadout(i, 1400); ripple(radBtns[i]); } // released on Skin / Size: step to the next choice
     else radBtns[i].click();
     setTimeout(closeRadial, 900); // let the toast show, then fold the ring
   }, { signal });
@@ -1980,7 +2229,7 @@ function createControlPanel() {
     if (proxRaf) return;
     proxRaf = requestAnimationFrame(() => {
       proxRaf = 0;
-      if (!radialOpen || !wheel || !proxEv) return;
+      if (!radialOpen || !wheel || !proxEv || wheel.lay === 'tokens') return;
       radBtns.forEach((b, i) => {
         const cx = wheel.ec.x + Math.cos(toRad(wheel.angles[i])) * WHEEL_R1 * wheel.k;
         const cy = wheel.ec.y + Math.sin(toRad(wheel.angles[i])) * WHEEL_R1 * wheel.k;
@@ -2012,7 +2261,9 @@ function createControlPanel() {
   bin.append(welcome);
   const inner = h('div', 'inner');
   inner.append(header, body);
-  hud.append(inner, seam);
+  const readout = h('div', 'readout'); // centre readout: aimed wheel setting
+  hud.append(inner, readout);
+  syncLayoutAttr();
 
   if (PROPS_OK) hud.classList.add('arc');
 
