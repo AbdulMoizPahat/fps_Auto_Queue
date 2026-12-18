@@ -79,6 +79,8 @@ let isBotEnabled = DEFAULTS.enabled;
 let isAutoReadyEnabled = DEFAULTS.autoReady;
 const CLICK_MS = 250;   // fixed gap between Play clicks (350 was too slow to get into the queue)
 const READY_WINDOW_S = 30, READY_LEFT_S = 10; // the site gives 30s to ready up; late mode clicks when this many seconds are left
+const NOTCH_DEG = (TICKS - READY_LEFT_S / READY_WINDOW_S * TICKS - 0.5) * (360 / TICKS); // where the late-ready notch sits on the tick ring (the tick where the drain reaches 10s)
+const FOLLOW = 70;   // choreography: every follower motion starts this many ms after the lead motion
 let readyLeft = null;   // seconds left in the Ready Up window (the site's own countdown, stopwatch as fallback); null when no modal
 let readySince = 0;                           // when the Ready Up button first showed (fallback if the countdown can't be read)
 let lastClickTime = 0;
@@ -187,9 +189,9 @@ button:active{transform:scale(.96);transition-duration:.08s}
 .rb:active,.sb:active{transform:scale(.95)}
 button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;box-shadow:0 0 0 6px color-mix(in srgb,var(--ac,var(--tone)) 22%,transparent)}
 .rb:focus-visible,.sb:focus-visible{box-shadow:0 6px 16px rgba(0,0,0,.42),0 0 0 6px color-mix(in srgb,var(--ac,var(--tone)) 22%,transparent)}
-.num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:800;font-size:12px}
+.num{font-variant-numeric:tabular-nums;font-family:var(--hf);font-stretch:condensed;font-weight:800;font-size:13px}
 
-.hud{--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:28px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
+.hud{--hf:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",ui-monospace,SFMono-Regular,Menlo,monospace;--tone:#ef4444;--hl:rgba(255,255,255,.12);--r:28px;position:fixed;z-index:9999999;width:250px;overflow:hidden;
   background:${GRAIN},linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),rgba(13,17,23,.95);backdrop-filter:blur(12px) saturate(1.5);
   border:1px solid rgba(255,255,255,.1);border-radius:var(--r);
   box-shadow:inset 0 1px 0 var(--hl),var(--pin,inset 0 0 0 0 transparent),0 2px 6px rgba(0,0,0,.35),var(--sx,0px) calc(12px + var(--lift,0) * 6px) calc(32px + var(--lift,0) * 10px) rgba(0,0,0,.6);
@@ -231,13 +233,13 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 .status{flex:none;width:100%;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center}
 .txt{min-width:0;max-width:100%;display:flex;flex-direction:column;justify-content:center;align-items:center}
 .stext{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font:800 12px ui-monospace,SFMono-Regular,Menlo,monospace;text-transform:uppercase;letter-spacing:.12em;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
+  font:800 13px var(--hf);font-stretch:condensed;text-transform:uppercase;letter-spacing:.12em;color:var(--tone);transition:color .3s ease,text-shadow .3s ease}
 .ssub{min-width:0;max-width:100%;margin-top:3px;white-space:normal;text-align:center;
   font:600 12px/1.3 Inter,-apple-system,system-ui,sans-serif;letter-spacing:.2px;color:#cbd5e1}
 .min .ssub{display:none}
 /* dark scrim behind the status text on the see-through Liquid skin; its strength follows the page behind the HUD (--sa) */
-.hud[data-skin=liquid] .txt{position:relative;isolation:isolate}
-.hud[data-skin=liquid] .txt::before{content:'';position:absolute;inset:-3px -9px;z-index:-1;border-radius:9px;background:rgba(8,12,22,var(--sa,.3));transition:background-color .4s ease;pointer-events:none}
+.hud[data-skin=liquid] .txt{position:relative;isolation:isolate;margin-top:4px}
+.hud[data-skin=liquid] .txt::before{content:'';position:absolute;inset:-5px -11px;z-index:-1;border-radius:9px;background:rgba(8,12,22,var(--sa,.3));transition:background-color .4s ease;pointer-events:none}
 .hud.run .stext{text-shadow:0 0 8px color-mix(in srgb,var(--tone) 60%,transparent)}
 .hx{display:none}
 .min .hx{display:inline-block}
@@ -336,7 +338,7 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 /* collapsed core: shrink the eye so the idle HUD stays out of the way (hover/open size is unchanged) */
 .hud.min .ring{width:40px;height:40px}
 .hud.min .hdr{padding:8px 10px 10px;gap:2px}
-.hud.min .stext{font-size:12px}
+.hud.min .stext{font-size:13px}
 
 /* open core HUD: the Auto-Ready chip already shows the state, so the AUTO tag is only for the collapsed pill */
 .hud:not(.min) .hx.tag{display:none}
@@ -613,15 +615,67 @@ button:focus-visible{outline:2px solid var(--ac,var(--tone));outline-offset:3px;
 .capi:empty{display:none}
 .capi svg{width:13px;height:13px;fill:none;stroke:var(--cc,#ef4444);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .capbar{position:absolute;left:8px;right:8px;bottom:3px;height:2px;border-radius:1px;background:var(--cc,#fbbf24);opacity:.75;transform-origin:left center}
-.hud[data-skin=carbon]::after{content:'';position:absolute;inset:5px;pointer-events:none;opacity:.45;
-  background:linear-gradient(#fbbf24,#fbbf24) top left/7px 1px no-repeat,linear-gradient(#fbbf24,#fbbf24) top left/1px 7px no-repeat,
-  linear-gradient(#fbbf24,#fbbf24) top right/7px 1px no-repeat,linear-gradient(#fbbf24,#fbbf24) top right/1px 7px no-repeat,
-  linear-gradient(#fbbf24,#fbbf24) bottom left/7px 1px no-repeat,linear-gradient(#fbbf24,#fbbf24) bottom left/1px 7px no-repeat,
-  linear-gradient(#fbbf24,#fbbf24) bottom right/7px 1px no-repeat,linear-gradient(#fbbf24,#fbbf24) bottom right/1px 7px no-repeat}
 .hud.orb .hdr::before{content:'';position:absolute;inset:0;border-radius:50%;pointer-events:none}
 .hud.orb[data-skin=liquid] .hdr::before{background:radial-gradient(circle at 35% 25%,rgba(125,211,252,.22),transparent 60%)}
 .hud.orb[data-skin=carbon] .hdr::before{background:radial-gradient(circle at 50% 40%,rgba(251,191,36,.14),transparent 62%)}
 .hud.orb[data-skin=minimal] .hdr::before{background:radial-gradient(circle at 50% 50%,rgba(148,163,184,.12),transparent 65%)}
+
+/* round 11 */
+.hud.rad-open .xh{scale:1.18}
+.hud.orb:not(.banned) .ring{animation:aq-orb 5s ease-in-out infinite}
+@keyframes aq-orb{0%,100%{scale:1}50%{scale:1.035}}
+.pupil{transition:fill .3s ease,opacity .25s ease,scale .14s ease-out}
+.ring>svg{transition:opacity .2s ease}
+.hud.rad-open .ring>svg{opacity:.7}
+.hud.aiming .ring::after{content:'';position:absolute;inset:0;border:1px dashed rgba(255,255,255,.22);border-radius:50%;pointer-events:none}
+.rb:active{box-shadow:inset 0 3px 8px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
+.sb:active{box-shadow:inset 0 3px 8px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
+.hud.rad-open .rb.warn{animation:aq-wob 1.6s ease-in-out infinite}
+@keyframes aq-wob{0%,100%{rotate:0deg}25%{rotate:-9deg}75%{rotate:9deg}}
+.sb.cur{animation:aq-cur 2.2s ease-in-out infinite}
+@keyframes aq-cur{0%,100%{box-shadow:0 6px 16px rgba(0,0,0,.42),0 0 0 0 transparent}50%{box-shadow:0 6px 16px rgba(0,0,0,.42),0 0 0 4px color-mix(in srgb,var(--ac) 28%,transparent)}}
+.sb.rs{transition:translate .3s cubic-bezier(.22,1,.36,1),scale .4s ${SPRING},rotate .5s cubic-bezier(.22,1,.36,1),opacity .16s ease,visibility .3s,border-color .18s ease,color .18s ease,background-color .18s ease}
+.sb.rs:hover{rotate:360deg}
+.hud.arc.rad-open .rb{transition:--ca .36s cubic-bezier(.22,1,.36,1),--cr .44s cubic-bezier(.34,1.45,.64,1),rotate .4s cubic-bezier(.22,1,.36,1),scale .32s cubic-bezier(.22,1,.36,1),opacity .18s ease,visibility .32s,background-color .18s ease,border-color .18s ease,color .18s ease;transition-delay:calc(var(--i) * 18ms)}
+.hud.scrolling{opacity:.8}
+
+/* ================= v8: morphing core, arc head light, ready notch, tappable AUTO tag ================= */
+.arm{transform-box:fill-box;transform-origin:center;transition:translate .55s ${SPRING},scale .55s ${SPRING}}
+.arm.t{translate:0 calc(var(--ap,0) * -1px);scale:1 var(--al,1)}
+.arm.b{translate:0 calc(var(--ap,0) * 1px);scale:1 var(--al,1)}
+.arm.l{translate:calc(var(--ap,0) * -1px) 0;scale:var(--al,1) 1}
+.arm.r{translate:calc(var(--ap,0) * 1px) 0;scale:var(--al,1) 1}
+.ag{transform-box:view-box;transform-origin:14px 14px;transition:rotate .6s ${SPRING}}
+.arm{transition:translate .55s ${SPRING},scale .55s ${SPRING},opacity .25s ease}
+.hud[data-pose=stub] .xh{--ap:-2;--al:.4}
+.hud[data-pose=open] .xh{--ap:1;--al:1.25}
+.hud[data-pose=lock] .xh{--ap:.3;--al:1}
+.hud[data-pose=lock] .ag{rotate:45deg}
+.hud[data-pose=tight] .xh{--ap:-1;--al:.7}
+.hud[data-pose=fold] .xh{--ap:-3.4;--al:.01}
+.hud[data-pose=fold] .arm{opacity:0}
+.chk{stroke-width:1.5;stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset .2s ease}
+.hud.done .chk{stroke-dashoffset:0;transition:stroke-dashoffset .45s cubic-bezier(.4,0,.2,1) .15s}
+.hud.done .pupil{opacity:0}
+.tmoh{transform-box:view-box;transform-origin:14px 14px;rotate:0deg;opacity:0;pointer-events:none;transition:rotate 1s linear,opacity .25s ease}
+.tmoh circle{fill:var(--rc,var(--tone))}
+.tmoh .hl{opacity:.28}
+.hud.min:not(.orb) .tmoh.on{opacity:1}
+.notch{stroke:#facc15;stroke-width:1.9;stroke-linecap:round;opacity:0;pointer-events:none;transition:opacity .3s ease}
+.notch.on{opacity:1}
+.hud.min .meta .tag{cursor:pointer;pointer-events:auto;font-family:var(--hf);font-size:13px;transition:color .3s ease,filter .2s ease}
+.hud.min .meta .tag:hover{filter:brightness(1.25)}
+.hud.min .meta .tag.off{color:#94a3b8}
+.hud.min .meta .tag:focus-visible{outline:2px solid var(--tone);outline-offset:3px;border-radius:4px}
+.hud.min .meta .hx.num{font-size:13px}
+
+/* distinct cooldown pulse for REQUEUEING (#12) and urgent ring border/glow for READY UP (MANUAL) (#13) */
+@keyframes aq-requeue{0%,100%{opacity:1;scale:1}50%{opacity:.5;scale:.95}}
+.hud.requeue:not(.lite) .dial,.hud.requeue:not(.lite) .stext,.hud.min.requeue[data-eye=radar]:not(.orb):not(.lite) .stext{animation:aq-requeue 1.6s ease-in-out infinite}
+@keyframes aq-urgent{0%,100%{border-color:color-mix(in srgb,var(--tone) 55%,rgba(255,255,255,.14));box-shadow:0 4px 14px rgba(0,0,0,.45),0 0 0 0 transparent}50%{border-color:var(--tone);box-shadow:0 4px 14px rgba(0,0,0,.45),0 0 12px 2px color-mix(in srgb,var(--tone) 70%,transparent)}}
+.hud.run.manual:not(.orb) .ring{border-color:var(--tone);animation:aq-urgent 1.1s ease-in-out infinite}
+.hud.run.manual:not(.min){border-color:var(--tone)}
+.hud.run.manual.lite:not(.orb) .ring{animation:none}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
@@ -771,7 +825,7 @@ function pauseBot(reasonText, persist) {
   if (persist) saveSettings({ enabled: false }); // a ban stays paused after refresh / Chrome restart
   if (typeof renderToggleState === 'function') renderToggleState();
   updateHUDStatus(reasonText || 'PAUSED');
-  if (hudApi) hudApi.shake();
+  if (hudApi) hudApi.shake(reasonText);
   // the HUD stays open as the pill with the reason until you tap the eye (start again) or click the pill (dismiss)
   console.log(`[AutoQueue] Auto-paused: ${reasonText}`);
 }
@@ -1139,6 +1193,7 @@ hud.addEventListener('mouseleave', () => {
     // a tap shows nothing: the hold feedback (eye presses in, thin arc fills) only starts once it is clearly a hold
     holdFx = setTimeout(() => {
       if (!pressAt) return;
+      if (!reduceMotion) ticks.forEach((t, i) => t.animate([{ stroke: currentTone(), strokeWidth: TICK_W + 0.8, offset: 0.5 }], { duration: 300, delay: i * 14, easing: 'ease-out' })); // the dial charges while you hold
       if (!reduceMotion) holdAnim = ring.animate([{ scale: 1 }, { scale: 0.88 }], { duration: 280, easing: 'ease-out', fill: 'forwards' });
       if (!reduceMotion && holdArc) arcAnim = holdArc.animate([{ strokeDashoffset: 100, opacity: 1, stroke: currentTone() }, { strokeDashoffset: 0, opacity: 1, stroke: '#ffffff' }], { duration: 280, easing: 'linear', fill: 'forwards' });
     }, 200);
@@ -1181,10 +1236,11 @@ hud.addEventListener('mouseleave', () => {
     if (radialOpen) { closeRadial(); return; }
     if (!reduceMotion) ring.animate([{ scale: 1 }, { scale: '1.15 0.8', offset: 0.3 }, { scale: 1 }], { duration: 320, easing: SPRING });
     toggleBot();
+    dilate();
     learn('tap');
   });
   const tickMarks = Array.from({ length: TICKS }, (_, i) => `<line class="tick" x1="14" y1="1.5" x2="14" y2="4.5" transform="rotate(${i * (360 / TICKS)} 14 14)"/>`).join('');
-  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="aq-bev" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".4"/></linearGradient></defs><g class="dial">${tickMarks}</g><circle class="bevel" cx="14" cy="14" r="9"/><circle class="tmo" cx="14" cy="14" r="15.6" pathLength="100" transform="rotate(-90 14 14)"/><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="xh"><circle cx="14" cy="14" r="5.4"/><path d="M14 6.6v3.6M14 17.8v3.6M6.6 14h3.6M17.8 14h3.6"/></g><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="1.2"/></g></g><g class="lock"><rect x="10.6" y="13.2" width="6.8" height="5.2" rx="1.2"/><path d="M11.9 13.2v-1.6a2.1 2.1 0 0 1 4.2 0v1.6"/></g><text class="count" x="14" y="14"></text><text class="count" x="14" y="14"></text></svg>`;
+  ring.innerHTML = `<svg viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="aq-bev" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".4"/></linearGradient></defs><g class="dial">${tickMarks}<line class="notch" x1="14" y1="0.3" x2="14" y2="5.7" transform="rotate(${NOTCH_DEG} 14 14)"/></g><circle class="bevel" cx="14" cy="14" r="9"/><circle class="tmo" cx="14" cy="14" r="15.6" pathLength="100" transform="rotate(-90 14 14)"/><g class="tmoh"><circle class="hl" cx="14" cy="-1.6" r="2.5"/><circle cx="14" cy="-1.6" r="1.2"/></g><circle class="halo" cx="14" cy="14" r="6.5"/><circle class="holdarc" cx="14" cy="14" r="8.4" pathLength="100" transform="rotate(-90 14 14)"/><circle class="ping" cx="14" cy="14" r="4"/><g class="lid"><g class="xh"><circle cx="14" cy="14" r="5.4"/><g class="ag"><path class="arm t" d="M14 6.6v3.6"/><path class="arm b" d="M14 17.8v3.6"/><path class="arm l" d="M6.6 14h3.6"/><path class="arm r" d="M17.8 14h3.6"/></g><path class="chk" d="M11.3 14.2l2 2.1 3.5-4.2" pathLength="1"/></g><g class="pgroup"><circle class="pupil" cx="14" cy="14" r="1.2"/></g></g><g class="lock"><rect x="10.6" y="13.2" width="6.8" height="5.2" rx="1.2"/><path d="M11.9 13.2v-1.6a2.1 2.1 0 0 1 4.2 0v1.6"/></g><text class="count" x="14" y="14"></text><text class="count" x="14" y="14"></text></svg>`;
   const rad = h('div', 'rad');
   ring.append(rad);
   // wheel track (a faint arc under the icons) and aim ray (eye -> cursor while you hold)
@@ -1219,6 +1275,8 @@ hud.addEventListener('mouseleave', () => {
   const countEl = ring.querySelector('.count');
   const xhEl = ring.querySelector('.xh');
   const tmoEl = ring.querySelector('.tmo');
+  const tmoHead = ring.querySelector('.tmoh');
+  const notchEl = ring.querySelector('.notch');
 
   const statusWrap = h('div', 'status');
   const statusIcon = makeStatusIcon(12);
@@ -1253,6 +1311,16 @@ hud.addEventListener('mouseleave', () => {
   });
 
   const arTag = h('span', 'hx tag', { innerText: 'AUTO', tip: 'Auto-Ready is ON: the bot clicks Ready Up for you' });
+  arTag.setAttribute('role', 'button');
+  arTag.tabIndex = 0;
+  arTag.addEventListener('pointerdown', (e) => e.stopPropagation());
+  arTag.addEventListener('click', (e) => { e.stopPropagation(); toggleAutoReady(true); });
+  arTag.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleAutoReady(true);
+  });
   const hdrTimer = h('span', 'hx num');
 
   const meta = h('div', 'meta');
@@ -1271,6 +1339,7 @@ hud.addEventListener('mouseleave', () => {
     const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
     const d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 160);
     const px = Math.round((dx / d) * 2.4 * k * 4) / 4, py = Math.round((dy / d) * 1.1 * k * 4) / 4;
+    pulseDot.style.scale = (1 + (1 - k) * 0.35).toFixed(2); // closer cursor = a slightly wider pupil
     if (px === eyeX && py === eyeY) return;
     ring.classList.remove('slow');
     eyeX = px; eyeY = py;
@@ -1280,6 +1349,7 @@ hud.addEventListener('mouseleave', () => {
   }
 
   function resetEye() {
+    pulseDot.style.scale = '';
     pupilGroup.style.transform = '';
     lidEl.style.translate = '';
     haloEl.style.translate = '';
@@ -1417,9 +1487,11 @@ hud.addEventListener('mouseleave', () => {
   welcome.append(welcomeActs);
   welcome.hidden = settings.welcomed;
 
-  function shake() {
+  function shake(kind) {
     if (reduceMotion) return;
-    hud.animate([{ translate: '0px' }, { translate: '-6px' }, { translate: '5px' }, { translate: '-3px' }, { translate: '2px' }, { translate: '0px' }], { duration: 380, easing: 'ease-out' });
+    const up = /BANNED/.test(kind || ''); // a ban shakes up and down, anything else side to side
+    const p = (v) => ({ translate: up ? `0 ${v}` : v });
+    hud.animate([p('0px'), p('-6px'), p('5px'), p('-3px'), p('2px'), p('0px')], { duration: 380, easing: 'ease-out' });
   }
 
   // A round was scored: one gold pass of light around the ring plus a ping from the eye
@@ -1452,7 +1524,7 @@ hud.addEventListener('mouseleave', () => {
   function renderSub() {
     let s = stateOf(currentStatus.text).sub;
     if (typeof s === 'function') s = s();
-    if (statusSub.textContent && statusSub.textContent !== s && !reduceMotion) statusSub.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
+    if (statusSub.textContent && statusSub.textContent !== s && !reduceMotion) statusSub.animate([{ opacity: 0, filter: 'blur(3px)' }, { opacity: 1, filter: 'blur(0)' }], { duration: 260, easing: 'ease-out' });
     statusSub.textContent = s;
     statusWrap.dataset.tip = `${currentStatus.text} \u00b7 ${statusSub.textContent}${pauseReason && !isBotEnabled ? ' \u00b7 Click to dismiss' : ''}`; // the plain-English line is the pill's tooltip
     // once the pill is dismissed the orb hides the status text: the eye's own tooltip keeps the reason
@@ -1474,12 +1546,21 @@ hud.addEventListener('mouseleave', () => {
     hud.classList.toggle('alert', !!pauseReason && !isBotEnabled);
     hud.classList.toggle('calm', currentStatus.text === 'PAUSED'); // your own pause: accent-tinted eye; auto-pauses keep their red
     hud.classList.toggle('banned', currentStatus.text === 'BANNED (PAUSED)'); // lock on the eye + slow red breath
+    hud.classList.toggle('requeue', currentStatus.text === 'REQUEUEING');
+    hud.classList.toggle('manual', currentStatus.text === 'READY UP (MANUAL)');
     const eye = eyeState();
     if (hud.dataset.eye !== eye) {
       hud.dataset.eye = eye;
       if (/^(scan|away)$/.test(eye)) resetEye();
       eyeX = eyeY = 0;
     }
+    const poseText = currentStatus.text;
+    const pose = !isBotEnabled ? 'stub'
+      : /READIED UP|MATCH FINISHED/.test(poseText) ? 'fold'
+      : /READY UP|READY AT/.test(poseText) ? 'tight'
+      : /STANDBY/.test(poseText) ? 'open' : 'lock'; // + while waiting, x once it is working
+    hud.dataset.pose = pose;
+    hud.classList.toggle('done', /READIED UP|MATCH FINISHED/.test(poseText));
     syncNudge();
     syncGaze();
     if (statusText.dataset.l !== label) {
@@ -1496,10 +1577,10 @@ hud.addEventListener('mouseleave', () => {
       if (prev && had && flash && !reduceMotion) {
         // the old label slides up and out while the new one slides in and types itself letter by letter
         css(prev, { position: 'absolute', left: '0', top: '0', maxWidth: '100%', overflow: 'hidden' });
-        prev.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-7px)', opacity: 0 }], { duration: 200, easing: 'ease-in' }).onfinish = () => prev.remove();
-        next.animate([{ transform: 'translateY(7px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'ease-out' });
+        prev.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-7px)', opacity: 0 }], { duration: 200, delay: FOLLOW, easing: 'ease-in' }).onfinish = () => prev.remove();
+        next.animate([{ transform: 'translateY(7px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, delay: FOLLOW, easing: 'ease-out', fill: 'backwards' });
         const n = label.length;
-        next.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], { duration: Math.min(420, 28 * n), easing: `steps(${n}, end)` });
+        next.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], { duration: Math.min(420, 28 * n), delay: FOLLOW, easing: `steps(${n}, end)`, fill: 'backwards' });
       } else if (prev) prev.remove();
     }
     renderSub();
@@ -1510,7 +1591,7 @@ hud.addEventListener('mouseleave', () => {
       if (!reduceMotion) ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
       if (!reduceMotion) {
         // the label swaps and types itself above; the line below draws out from the centre
-        statusWrap.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 380, delay: 90, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards', pseudoElement: '::after' }); // the line draws out from the centre
+        statusWrap.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 380, delay: FOLLOW * 2, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards', pseudoElement: '::after' }); // the line draws out from the centre
       }
       if (currentStatus.text === 'MATCH FINISHED') finishFill();
       else if (!/PAUSED|STANDBY/.test(currentStatus.text)) sweep(tone);
@@ -1520,10 +1601,14 @@ hud.addEventListener('mouseleave', () => {
     placeCap();
   }
 
+  // The crosshair turns a quarter on start and back on stop
+  function turnArms(deg) {
+    if (!reduceMotion) xhEl.animate([{ rotate: `${-deg}deg` }, { rotate: '0deg' }], { duration: 480, easing: SPRING });
+  }
   let wasOn = false;
   renderToggleState = function () {
-    if (isBotEnabled && !wasOn) bootUp();
-    else if (!isBotEnabled && wasOn) sweep(STATE.stop, true, true);
+    if (isBotEnabled && !wasOn) { bootUp(); turnArms(90); }
+    else if (!isBotEnabled && wasOn) { sweep(STATE.stop, true, true); turnArms(-90); }
     wasOn = isBotEnabled;
     ring.setAttribute('aria-pressed', String(isBotEnabled));
     hud.classList.toggle('run', isBotEnabled);
@@ -1532,7 +1617,13 @@ hud.addEventListener('mouseleave', () => {
   };
 
   function renderReadyState() {
-    arTag.hidden = !isAutoReadyEnabled;
+    const wasText = arTag.textContent;
+    arTag.hidden = false; // always shown: tap it to flip Auto-Ready
+    arTag.textContent = isAutoReadyEnabled ? 'AUTO' : 'MANUAL';
+    arTag.classList.toggle('off', !isAutoReadyEnabled);
+    arTag.dataset.tip = isAutoReadyEnabled ? 'Auto-Ready is ON: the bot clicks Ready Up for you · tap to switch it off' : 'Auto-Ready is OFF: you click Ready Up yourself · tap to switch it on';
+    arTag.setAttribute('aria-label', arTag.dataset.tip);
+    if (wasText !== arTag.textContent && !reduceMotion && hud.isConnected) arTag.animate([{ scale: 0.6, opacity: 0 }, { scale: 1.12, offset: 0.6 }, { scale: 1, opacity: 1 }], { duration: 340, easing: 'ease-out' });
     renderSub();
     fitWidth();
   }
@@ -1552,11 +1643,20 @@ hud.addEventListener('mouseleave', () => {
       old.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(5px)', opacity: 0 }], { duration: 240, easing: 'ease-in' }).onfinish = () => old.remove();
     }
     countEl.textContent = String(n);
+    if (!reduceMotion) ticks.forEach((t) => t.animate([{ strokeWidth: TICK_W + 1.2, offset: 0.3 }], { duration: 300, easing: 'ease-out' }));
     if (!reduceMotion) countEl.animate([{ transform: 'translateY(-5px) scale(1.5)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: 'ease-out' });
   }
 
   let lastTimerKey = null;
   let lastRingKey = '';
+  let notchWas = false, notchHoldUntil = 0, swelled = false, swellAnim = null;
+  // the ring swells with one spring while the Ready Up window is open and settles back after the click
+  function swellRing(on) {
+    if (reduceMotion) return;
+    if (swellAnim) swellAnim.cancel();
+    if (on) swellAnim = ring.animate([{ scale: 1 }, { scale: 1.12 }], { duration: 520, easing: SPRING, fill: 'forwards' });
+    else { swellAnim = null; ring.animate([{ scale: 1.12 }, { scale: 1 }], { duration: 480, easing: SPRING }); }
+  }
   let lastLit = 0;
   let lastHold = false; // the previous ring state was the re-queue fill (it must not "pop" like a drain when it ends)
 
@@ -1644,9 +1744,31 @@ hud.addEventListener('mouseleave', () => {
         tmoEl.style.strokeDasharray = want;
         void tmoEl.getBoundingClientRect();
         tmoEl.style.transition = '';
-        tmoEl.animate([{ strokeDasharray: '0 100' }, { strokeDasharray: want }], { duration: 550, easing: 'ease-out' });
+        tmoEl.animate([{ strokeDasharray: '0 100' }, { strokeDasharray: want }], { duration: 550, delay: FOLLOW, easing: 'ease-out', fill: 'backwards' });
       } else tmoEl.style.strokeDasharray = want;
     }
+    if (arcF !== null) { // a small head light rides the leading edge of the arc
+      const headDeg = `${(arcF * 360).toFixed(1)}deg`;
+      if (!tmoEl.classList.contains('on') && !reduceMotion) {
+        tmoHead.style.transition = 'none';
+        tmoHead.style.rotate = headDeg;
+        void tmoHead.getBoundingClientRect();
+        tmoHead.style.transition = '';
+        tmoHead.animate([{ rotate: '0deg' }, { rotate: headDeg }], { duration: 550, delay: FOLLOW, easing: 'ease-out', fill: 'backwards' });
+      } else tmoHead.style.rotate = headDeg;
+    }
+    tmoHead.classList.toggle('on', arcF !== null);
+    // late-ready notch: marks the tick where the bot will click (10s left), flashes when it does
+    const notchOn = ready && !readied && isAutoReadyEnabled && settings.readyLate;
+    if (notchOn) notchEl.classList.add('on');
+    else if (notchWas && readied) {
+      notchHoldUntil = Date.now() + 650;
+      if (!reduceMotion) notchEl.animate([{ strokeWidth: 1.9 }, { strokeWidth: 4.2, offset: 0.35 }, { strokeWidth: 1.9 }], { duration: 450, easing: 'ease-out' });
+      setTimeout(() => notchEl.classList.remove('on'), 650);
+    } else if (Date.now() > notchHoldUntil) notchEl.classList.remove('on');
+    notchWas = notchOn;
+    const swellNow = ready && !readied;
+    if (swellNow !== swelled) { swelled = swellNow; swellRing(swellNow); }
     tmoEl.classList.toggle('on', arcF !== null);
     const slow = manualSince > 0 && Date.now() - manualSince > 20000;
     if (slow !== slowReady) { slowReady = slow; setTone(currentTone()); }
@@ -1685,8 +1807,10 @@ hud.addEventListener('mouseleave', () => {
     if (!reduceMotion && urgent && !hold && arcF !== null && hud.classList.contains('min')) tmoEl.animate([{ strokeWidth: 1.1 }, { strokeWidth: 2.4, offset: 0.3 }, { strokeWidth: 1.1 }], { duration: 420, easing: 'ease-out' }); // one small swell per second
 
     // the clock only shows while the join timeout or the re-queue wait is counting down
+    const timerWasHidden = hdrTimer.hidden;
     hdrTimer.hidden = !text;
     hdrTimer.textContent = text || '';
+    if (timerWasHidden && text && !reduceMotion) hdrTimer.animate([{ opacity: 0, transform: 'translateX(-6px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' });
     if (hud.classList.contains('min')) fitWidth();
     hdrTimer.style.color = ringColor;
   }
@@ -1716,7 +1840,11 @@ hud.addEventListener('mouseleave', () => {
   }
 
   // --- Settings: plain setters, driven by the wheel ---
-  const setSize = (v) => { saveSettings({ size: v }); applySize(); };
+  const setSize = (v) => {
+    saveSettings({ size: v });
+    applySize();
+    if (!reduceMotion) ring.animate([{ scale: 1 }, { scale: 1.1, offset: 0.4 }, { scale: 1 }], { duration: 380, easing: SPRING });
+  };
   const setTimeoutMin = (v) => {
     saveSettings({ joinTimeoutMin: v });
     joinDeadline = null;
@@ -2009,11 +2137,18 @@ hud.addEventListener('mouseleave', () => {
     const skip = hud.classList.contains('orb') ? null : (d) => Math.sin(toRad(d)) > 0.6;
     if (lay === 'tokens') { layoutTokens(ec); return; }
     const gaps = RADIAL.length - 1;
-    const A = freeArc(ec, k, WHEEL_R1, G.hw, G.hh, skip); // the wheel layout is 38 tall: icon + the value text under it
-    // 40 degrees apart at most. When the free arc is short (the orb in a bottom corner) the icons squeeze closer, down to the
-    // layout's minimum, instead of spilling past the screen edge where their value text would be cut off
     const grp = RADIAL.findIndex((x) => x.ring), GAP = grp > 0 ? 8 : 0; // a small extra gap where the look settings (Skin, Size, Layout) begin
-    const step = Math.max(G.min, Math.min(G.max, (A.len - GAP) / gaps));
+    const need = (R) => (2 * Math.asin(19 / R) * 180) / Math.PI; // degrees apart so neighbouring icons don't touch
+    let R1 = G.r1;
+    let A = freeArc(ec, k, R1, G.hw, G.hh, skip);
+    // tight corner (the orb): widen the wheel instead of spilling past the arc onto the site toolbar
+    while ((A.len - GAP) / gaps < Math.min(G.min, need(R1)) && R1 < 190) {
+      R1 += 8;
+      A = freeArc(ec, k, R1, G.hw, G.hh, skip);
+    }
+    WHEEL_R1 = R1;
+    WHEEL_R2 = R1 + (G.r2 - G.r1);
+    const step = Math.max(Math.min(G.min, need(R1)), Math.min(G.max, (A.len - GAP) / gaps));
     const start = A.start + Math.max(0, (A.len - gaps * step - GAP) / 2);
     const angles = RADIAL.map((_, i) => start + i * step + (grp > 0 && i >= grp ? GAP : 0));
     wheel = { ec, k, step, angles, lay, rad: angles.map(() => WHEEL_R1), outerR: WHEEL_R1 + 18, arcB: freeArc(ec, k, WHEEL_R2, 29, 23, skip) };
@@ -2070,6 +2205,8 @@ hud.addEventListener('mouseleave', () => {
       b.style.setProperty('--x', `${Math.round(Math.cos(a) * WHEEL_R2)}px`);          // ...and fans out to here
       b.style.setProperty('--y', `${Math.round(Math.sin(a) * WHEEL_R2)}px`);
       b.textContent = o.t;
+      b.style.fontSize = (RADIAL[i].name === 'Size' && ({ S: '10px', M: '12px', L: '15px' })[o.v]) || ''; // S M L show their real relative size
+      b.classList.toggle('rs', !!o.reset);
       b.classList.toggle('sw', !!o.bg);
       b.style.backgroundImage = o.bg || '';
       b.dataset.tip = b.ariaLabel = o.tip;
@@ -2365,13 +2502,22 @@ hud.addEventListener('mouseleave', () => {
     ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
     hud.animate([{ filter: 'brightness(1.4)' }, { filter: 'none' }], { duration: 450, easing: 'ease-out' });
   }
+  // Each Play click sends one tiny ring out of the eye (at most every 0.6s)
+  let clickAt = 0;
+  function clicked() {
+    if (reduceMotion) return;
+    const t = performance.now();
+    if (t - clickAt < 600) return;
+    clickAt = t;
+    ringPing.animate([{ transform: 'scale(1)', opacity: 0.5 }, { transform: 'scale(2)', opacity: 0 }], { duration: 420, easing: 'ease-out' });
+  }
   // Landed on a match page: one green pass of light around the ring
   function entered() {
     if (reduceMotion) return;
     sweep(STATE.readied, false, true);
     ringPing.animate([{ transform: 'scale(1)', opacity: 0.8 }, { transform: 'scale(3)', opacity: 0 }], { duration: 650, easing: 'ease-out' });
   }
-  hudApi = { renderStatus, renderTimer, refresh, shake, sleep, scored, setBusy, scoreIssue: setScoreIssue, dip, pulse, entered };
+  hudApi = { renderStatus, renderTimer, refresh, shake, sleep, scored, setBusy, scoreIssue: setScoreIssue, dip, pulse, entered, clicked };
 
   if (!reduceMotion) hud.animate([{ opacity: 0, translate: '28px 0' }, { opacity: 1, translate: '0 0' }], { duration: 350, easing: 'ease-out' }); // slides in from the right edge
   if (!reduceMotion) ticks.forEach((t, i) => t.animate([{ opacity: 0, strokeWidth: 0 }], { duration: 260, delay: 150 + i * 28, easing: 'ease-out', fill: 'backwards' })); // the dial draws in clockwise
@@ -2500,7 +2646,7 @@ hud.addEventListener('mouseleave', () => {
     if (!ghostRaf) ghostRaf = requestAnimationFrame(syncGhost);
   }, { passive: true, signal });
   document.documentElement.addEventListener('mouseleave', () => hud.classList.remove('ghost', 'lift'), { signal });
-  window.addEventListener('scroll', () => { scrollAt = performance.now(); clearTimeout(scrollT); scrollT = setTimeout(() => senseBackdrop(true), 260); }, { capture: true, passive: true, signal });
+  window.addEventListener('scroll', () => { scrollAt = performance.now(); hud.classList.add('scrolling'); clearTimeout(scrollT); scrollT = setTimeout(() => { hud.classList.remove('scrolling'); senseBackdrop(true); }, 260); }, { capture: true, passive: true, signal });
   const siteTimer = setInterval(avoidSiteUI, 900);
   signal.addEventListener('abort', () => clearInterval(siteTimer));
   window.addEventListener('resize', avoidSiteUI, { signal });
@@ -2686,6 +2832,7 @@ function runTick() {
     if (joinDeadline === null && settings.joinTimeoutMin > 0) joinDeadline = now + settings.joinTimeoutMin * 60000;
     updateHUDStatus('JOINING QUEUE...');
     playBtn.click();
+    if (hudApi) hudApi.clicked();
     lastClickTime = now;
   } else {
     updateHUDStatus('STANDBY');
