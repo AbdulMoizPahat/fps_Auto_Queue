@@ -25,9 +25,9 @@ A small Chrome extension for [fpschallenge.eu](https://fpschallenge.eu) that cli
 
 | Action | Result |
 |---|---|
-| Click the label | Start / stop (or resume after a pause) |
+| Click the label | Start / stop or resume. When it shows **READY UP!**, readies you up |
 | `Alt+Q` | Start / stop |
-| Right-click the label | Ready mode and join timeout |
+| Right-click the label, or hover and click ⚙ | Ready mode and join timeout |
 | `Esc` or click outside | Close the menu |
 
 ## Line colors
