@@ -144,40 +144,63 @@ function updateHUDStatus(text) {
 }
 
 // --- Edge Line HUD ---
-// Click the label: start / stop. Right-click it: Ready mode and join timeout.
+// Click the label: start / stop (or Ready Up when it asks). Right-click or ⚙: settings.
 const HUD_CSS = `
-.hud{font:600 12px/1.3 Inter,system-ui,-apple-system,sans-serif;letter-spacing:.06em;font-variant-numeric:tabular-nums}
-.track{position:fixed;top:0;left:0;right:0;height:3px;z-index:2147483647;pointer-events:none;background:rgba(148,163,184,.16);overflow:hidden;transition:height .25s}
-.fill{position:absolute;top:0;left:0;height:100%;border-radius:0 3px 3px 0;transition:width .3s linear,left .3s linear}
-.fill.scan{width:30%!important;animation:scan 1.6s cubic-bezier(.45,0,.55,1) infinite}
+.hud{--bg:#0d1117;--fg:#f1f5f9;--dim:#94a3b8;--soft:rgba(148,163,184,.14);
+  font:600 10px/13px Inter,system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+@media (prefers-color-scheme:light){.hud{--bg:#fff;--fg:#0f172a;--dim:#64748b}}
+.track{position:fixed;top:0;left:0;right:0;height:3px;z-index:2147483647;pointer-events:none;background:var(--soft);overflow:hidden;transition:height .25s}
+.fill,.sweep{position:absolute;top:0;left:0;height:100%}
+.fill{border-radius:0 3px 3px 0;transition:width .3s linear,left .3s linear}
+.sweep{width:100%;transform-origin:left;opacity:0}
 .fill.wait{animation:wait 1.8s ease-in-out infinite}
-@keyframes scan{from{left:-30%}to{left:100%}}
 @keyframes wait{50%{opacity:.3}}
-.label,.menu{position:fixed;left:50%;transform:translateX(-50%);z-index:2147483647;white-space:nowrap;
-  background:rgba(13,17,23,.92);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.1)}
-.label{top:3px;display:flex;align-items:center;gap:8px;padding:5px 14px 6px;border-top:0;border-radius:0 0 12px 12px;cursor:pointer;
-  font:inherit;letter-spacing:inherit;color:#f1f5f9;overflow:hidden;transition:top .25s,background-color .15s}
-.label:hover{background:rgba(30,38,51,.95)}
+/* the label stays 20px tall so it sits above the site's centred navigation */
+.label,.menu{position:fixed;left:50%;transform:translateX(-50%);z-index:2147483647;white-space:nowrap;background:var(--bg);color:var(--fg)}
+.label{top:3px;padding:0;border:0;border-radius:0 0 12px 12px;font:inherit;cursor:pointer;transform-origin:top;transition:top .25s,scale .12s,background-color .25s}
+.label:active{scale:.96 .9}
+.label::before,.label::after{content:'';position:absolute;top:0;width:10px;height:10px}
+.label::before{right:100%;background:radial-gradient(circle at 0 100%,transparent 9.5px,var(--bg) 10px)}
+.label::after{left:100%;background:radial-gradient(circle at 100% 100%,transparent 9.5px,var(--bg) 10px)}
+.in{display:flex;align-items:center;justify-content:center;gap:8px;padding:1px 12px 3px;overflow:hidden}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--c);flex:none;transition:background-color .3s}
-.meta{color:#94a3b8;font-weight:500}
+.dot.ring{width:12px;height:12px;background:conic-gradient(var(--ring,var(--c)) var(--p),var(--soft) 0);mask:radial-gradient(circle,transparent 3px,#000 3.5px)}
+.dot.check{width:auto;height:auto;background:none;color:var(--c);font-style:normal;line-height:1}
+.name{letter-spacing:.12em}
+.meta{color:var(--dim);font-weight:400;letter-spacing:.08em}
 .meta:empty{display:none}
-.menu{top:40px;padding:10px;border-radius:14px;color:#94a3b8;display:grid;grid-template-columns:auto auto;gap:8px 12px;align-items:center;
-  box-shadow:0 10px 30px rgba(0,0,0,.4);animation:drop .18s ease-out}
+.gear{display:none;color:var(--dim);font-size:12px;line-height:13px}
+.label:hover .gear,.label:focus-visible .gear{display:inline}
+.compact:not(:hover):not(:focus-within) .name,.compact:not(:hover):not(:focus-within) .meta{display:none}
+.compact:not(:hover):not(:focus-within) .in{padding:1px 10px 3px}
+.urgent{--bg:#ef4444;--fg:#0d1117;--dim:#0d1117;--ring:#0d1117}
+.urgent .dot:not(.ring){background:#0d1117}
+.menu{top:28px;font-size:12px;line-height:16px;padding:10px;border-radius:14px;color:var(--dim);display:grid;grid-template-columns:auto auto;gap:8px 12px;align-items:center;
+  box-shadow:0 10px 30px rgba(0,0,0,.35);animation:drop .18s ease-out}
+.menu::before{content:'';position:absolute;top:-5px;left:50%;width:10px;height:10px;margin-left:-5px;background:var(--bg);rotate:45deg}
 .menu[hidden]{display:none}
+.menu>*{animation:drop .22s ease-out backwards}
+.menu>:nth-child(n+3){animation-delay:.07s}
 @keyframes drop{from{opacity:0;translate:0 -6px}}
-.seg{display:flex;gap:2px;padding:2px;border-radius:9px;background:rgba(255,255,255,.06)}
-.seg button{flex:1;font:inherit;color:#cbd5e1;background:none;border:0;border-radius:7px;padding:4px 10px;cursor:pointer;transition:background-color .15s,color .15s}
-.seg button:hover{background:rgba(255,255,255,.08)}
-.seg button[aria-pressed=true]{background:#e2e8f0;color:#0d1117}
+.seg{position:relative;display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--soft)}
+.pill{position:absolute;top:2px;bottom:2px;border-radius:7px;background:var(--fg);transition:left .22s cubic-bezier(.3,1.3,.5,1),width .22s}
+.seg button{position:relative;flex:1;font:inherit;color:var(--fg);background:none;border:0;border-radius:7px;padding:4px 10px;cursor:pointer;transition:color .2s}
+.seg button[aria-pressed=true]{color:var(--bg)}
 button:focus-visible{outline:2px solid #38bdf8;outline-offset:-2px}
 .big .track{height:8px}
 .big .label{top:8px}
-.big .menu{top:45px}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.fill.scan{left:35%}}
+.big .menu{top:33px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 
 const SCORE_A = '#38bdf8', SCORE_B = '#fb923c';
 const QUEUE_STATES = ['STANDBY', 'JOINING QUEUE...', 'REQUEUEING', 'IN QUEUE'];
+const CALM_STATES = ['PAUSED', 'IN QUEUE', 'PLAY HUB', 'ACTIVE ELSEWHERE', 'IN MATCH', 'MATCH FINISHED'];
+const REASONS = {
+  'BANNED (PAUSED)': 'The site says you are banned from queues.',
+  'LEFT QUEUE (PAUSED)': 'You left the queue.',
+  'JOIN TIMEOUT (PAUSED)': 'Could not get into the queue in time.',
+};
 
 function createControlPanel() {
   if (!document.body || document.getElementById('aq-host')) return;
@@ -188,13 +211,15 @@ function createControlPanel() {
   const host = document.createElement('div');
   host.id = 'aq-host';
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>${HUD_CSS}</style><div class="hud"><div class="track"><div class="fill"></div></div>
-    <button class="label" title="Click: start / stop (Alt+Q)&#10;Right-click: settings"><i class="dot"></i><span class="name"></span><span class="meta"></span></button>
+  root.innerHTML = `<style>${HUD_CSS}</style><div class="hud"><div class="track"><div class="fill"></div><div class="sweep"></div></div>
+    <button class="label"><span class="in"><i class="dot"></i><span class="name"></span><span class="meta"></span><span class="gear">⚙</span></span></button>
     <div class="menu" hidden></div></div>`;
   const q = (sel) => root.querySelector(sel);
-  const hud = q('.hud'), track = q('.track'), fill = q('.fill'), label = q('.label'), text = q('.name'), meta = q('.meta'), menu = q('.menu');
+  const hud = q('.hud'), track = q('.track'), fill = q('.fill'), sweep = q('.sweep'), label = q('.label'), menu = q('.menu');
+  const dot = q('.dot'), text = q('.name'), meta = q('.meta'), gear = q('.gear');
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let wasOn = isBotEnabled, lastName = '';
+  const motion = (el, frames, options) => { if (!still.matches) el.animate(frames, options); };
+  let wasOn = isBotEnabled, lastStatus = '', peekUntil = 0, peekTimer = null;
 
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   const readyMode = () => (!isAutoReadyEnabled ? 'off' : settings.readyLate ? 'late' : 'now');
@@ -209,19 +234,32 @@ function createControlPanel() {
       joinDeadline = null;
     }],
   ];
-  const buttons = [];
-  for (const [title, options, current, set] of ROWS) {
-    const name = document.createElement('span'), row = document.createElement('div');
-    row.className = 'seg';
+  const segments = ROWS.map(([title, options, current, set]) => {
+    const name = document.createElement('span'), row = document.createElement('div'), pill = document.createElement('i');
     name.textContent = title;
-    for (const [value, caption] of options) {
+    row.className = 'seg';
+    pill.className = 'pill';
+    row.append(pill);
+    const buttons = options.map(([value, caption]) => {
       const b = document.createElement('button');
       b.textContent = caption;
       b.addEventListener('click', () => { set(value); render(); });
-      buttons.push([b, current, value]);
       row.append(b);
-    }
+      return [b, value];
+    });
     menu.append(name, row);
+    return { pill, buttons, current };
+  });
+
+  // mark the chosen options and slide the highlight under them
+  function placePills() {
+    for (const { pill, buttons, current } of segments) {
+      for (const [b, value] of buttons) {
+        const on = current() === value;
+        b.setAttribute('aria-pressed', String(on));
+        if (on) { pill.style.left = `${b.offsetLeft}px`; pill.style.width = `${b.offsetWidth}px`; }
+      }
+    }
   }
 
   function render() {
@@ -244,54 +282,92 @@ function createControlPanel() {
       width = ms / (settings.joinTimeoutMin * 60000);
       secs = Math.ceil(ms / 1000);
     }
+    width = Math.max(0, Math.min(1, width));
 
     const matchId = (location.pathname.match(/^\/match\/(\d+)/) || [])[1];
     const score = readyLeft === null && liveScore && liveScore.id === matchId ? liveScore : null;
-    const scan = !score && status === 'IN QUEUE';
-    let paint = scan ? `linear-gradient(90deg,transparent,${color})` : color;
-    if (score) {
+    let paint = `linear-gradient(90deg,${color},color-mix(in srgb,${color} 65%,#fff))`;
+    if (score) { // split by rounds, with a thin notch where the two colours meet
       const cut = score.a + score.b ? (score.a / (score.a + score.b)) * 100 : 50;
-      paint = `linear-gradient(90deg,${SCORE_A} ${cut}%,${SCORE_B} ${cut}%)`;
+      paint = `linear-gradient(90deg,${SCORE_A} calc(${cut}% - 2px),transparent 0 calc(${cut}% + 2px),${SCORE_B} 0)`;
       left = 0;
       width = 1;
     }
     fill.style.background = paint;
     fill.style.left = `${left * 100}%`;
-    fill.style.width = `${Math.max(0, Math.min(1, width)) * 100}%`;
-    fill.classList.toggle('scan', scan);
+    fill.style.width = `${width * 100}%`;
     fill.classList.toggle('wait', !score && status === 'WAITING ON PLAYERS');
-    hud.classList.toggle('big', status === 'READY UP (MANUAL)');
+
+    const changed = status !== lastStatus;
+    const manual = status === 'READY UP (MANUAL)';
+    const paused = !isBotEnabled && status.endsWith('(PAUSED)');
+    if (changed) { // show the full label for a moment before it goes compact again
+      peekUntil = Date.now() + 2500;
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(render, 2600);
+    }
+    const oldWidth = label.offsetWidth;
+    hud.classList.toggle('big', manual);
+    hud.classList.toggle('urgent', manual);
+    hud.classList.toggle('compact', CALM_STATES.includes(status) && Date.now() >= peekUntil && menu.hidden && !scoreIssue);
+    hud.style.setProperty('--c', color);
+
+    const done = status === 'READIED UP' || status === 'MATCH FINISHED';
+    const timed = !done && secs !== null;
+    dot.classList.toggle('check', done);
+    dot.classList.toggle('ring', timed);
+    dot.textContent = done ? '✓' : '';
+    dot.style.setProperty('--p', `${width * 100}%`);
 
     const parts = [];
     if (secs !== null) parts.push(clock(Math.max(0, secs)));
     if (QUEUE_STATES.includes(status)) parts.push(isAutoReadyEnabled ? 'AUTO' : 'MANUAL');
-    if (!isBotEnabled && status.endsWith('(PAUSED)')) parts.push('RESUME');
+    if (paused) parts.push('RESUME');
     if (matchId && scoreIssue) parts.push('SCORE RETRY');
     const info = parts.join(' · ');
     if (text.textContent !== name) text.textContent = name;
     if (meta.textContent !== info) meta.textContent = info;
-    hud.style.setProperty('--c', color);
-    buttons.forEach(([b, current, value]) => b.setAttribute('aria-pressed', String(current() === value)));
+    label.title = manual ? 'Click to ready up'
+      : `${paused ? `${REASONS[status]}\nClick to resume` : 'Click: start / stop (Alt+Q)'}\nRight-click or ⚙: settings`;
+    placePills();
 
-    if (!still.matches) {
-      if (lastName && lastName !== name) text.animate([{ translate: '0 -100%' }, { translate: '0 0' }], { duration: 220, easing: 'ease-out' });
-      if (wasOn !== isBotEnabled) { // start draws the line out from the centre, stop folds it back
-        const frames = [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }];
-        track.animate(isBotEnabled ? frames : frames.reverse(), { duration: 350, easing: 'ease-in-out' });
-      }
+    const newWidth = label.offsetWidth;
+    if (oldWidth && oldWidth !== newWidth) motion(label, [{ width: `${oldWidth}px` }, { width: `${newWidth}px` }], { duration: 220, easing: 'ease-out' });
+    if (changed && lastStatus) {
+      sweep.style.background = color;
+      motion(sweep, [{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 1, offset: 0.7 }, { transform: 'scaleX(1)', opacity: 0 }], { duration: 500, easing: 'ease-out' });
+      motion(text, [{ translate: '0 -100%' }, { translate: '0 0' }], { duration: 220, easing: 'ease-out' });
+      motion(dot, [{ boxShadow: `0 0 0 0 ${color}` }, { boxShadow: '0 0 0 7px transparent' }], { duration: 500, easing: 'ease-out' });
+      if (paused) motion(label, ['0', '-7px', '6px', '-4px', '2px', '0'].map((x) => ({ translate: x })), { duration: 380 });
     }
-    lastName = name;
+    if (wasOn !== isBotEnabled) { // start draws the line out from the centre, stop folds it back
+      const frames = [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }];
+      motion(track, isBotEnabled ? frames : frames.reverse(), { duration: 350, easing: 'ease-in-out' });
+    }
+    lastStatus = status;
     wasOn = isBotEnabled;
   }
 
-  label.addEventListener('click', toggleBot);
-  label.addEventListener('contextmenu', (e) => { e.preventDefault(); menu.hidden = !menu.hidden; });
-  window.addEventListener('pointerdown', (e) => { if (!e.composedPath().includes(host)) menu.hidden = true; }, { signal });
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.hidden = true; }, { signal });
+  const toggleMenu = () => { menu.hidden = !menu.hidden; render(); };
+  label.addEventListener('click', (e) => {
+    if (e.composedPath().includes(gear)) return toggleMenu();
+    if (currentStatus.text === 'READY UP (MANUAL)') { // ready up from the label, never stop the bot here
+      const b = findReadyButton();
+      if (b && isUsable(b)) b.click();
+      return;
+    }
+    toggleBot();
+  });
+  label.addEventListener('contextmenu', (e) => { e.preventDefault(); toggleMenu(); });
+  const closeMenu = () => { if (!menu.hidden) toggleMenu(); };
+  window.addEventListener('pointerdown', (e) => { if (!e.composedPath().includes(host)) closeMenu(); }, { signal });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); }, { signal });
+  signal.addEventListener('abort', () => clearTimeout(peekTimer));
 
   hudApi = { render };
   document.body.appendChild(host);
   render();
+  motion(label, [{ translate: '0 -100%' }, { translate: '0 0' }], { duration: 500, easing: 'cubic-bezier(.3,1.6,.5,1)' });
 }
 
 // --- Element Finders ---
