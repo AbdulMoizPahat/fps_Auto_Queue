@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FPSChallenge Fast Auto-Queue & Ready",
-  "version": "2.0",
+  "version": "2.1",
   "description": "Auto-clicks Play and Ready Up on FPSChallenge, with a slim top status line and live match score sync.",
   "permissions": ["storage"],
   "content_scripts": [
