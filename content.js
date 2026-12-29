@@ -25,7 +25,6 @@ const STATES = {
   'READIED UP': [GREEN, 'READIED', true],
   'WAITING ON PLAYERS': [GREEN, 'WAITING'],
   'ACTIVE ELSEWHERE': [GREY, 'OTHER TAB'],
-  'PLAY HUB': [GREY, 'PICK A QUEUE'],
   'MATCH FINISHED': [GREEN, 'FINISHED'],
   'BANNED (PAUSED)': [RED, 'BANNED'],
   'LEFT QUEUE (PAUSED)': [RED, 'LEFT QUEUE'],
@@ -195,7 +194,7 @@ button:focus-visible{outline:2px solid #38bdf8;outline-offset:-2px}
 
 const SCORE_A = '#38bdf8', SCORE_B = '#fb923c';
 const QUEUE_STATES = ['STANDBY', 'JOINING QUEUE...', 'REQUEUEING', 'IN QUEUE'];
-const CALM_STATES = ['PAUSED', 'IN QUEUE', 'PLAY HUB', 'ACTIVE ELSEWHERE', 'IN MATCH', 'MATCH FINISHED'];
+const CALM_STATES = ['PAUSED', 'IN QUEUE', 'ACTIVE ELSEWHERE', 'IN MATCH', 'MATCH FINISHED'];
 const REASONS = {
   'BANNED (PAUSED)': 'The site says you are banned from queues.',
   'LEFT QUEUE (PAUSED)': 'You left the queue.',
@@ -382,7 +381,7 @@ function findPlayButton() {
   for (const el of document.querySelectorAll(CLICKABLE)) {
     if (el.closest('header') || el.closest('nav')) continue;
     const txt = (el.textContent || '').trim().toUpperCase();
-    if ((txt === '+ PLAY' || txt === 'PLAY') && isUsable(el)) return el;
+    if (txt === 'FIND A MATCH' && isUsable(el)) return el;
   }
   return null;
 }
@@ -413,7 +412,7 @@ function pageSnapshot() {
       readyLeft: (text.match(/Ready\s*(\d+)\s*s/i) || [])[1] | 0 || null,
       bans: text.toLowerCase().split(BAN_PHRASE).length - 1,
       left: text.includes('You have left the queue'),
-      cancel: (area === document.body ? text : area.innerText).includes('Cancel Search'),
+      cancel: (area === document.body ? text : area.innerText).search(/searching for a match/i) !== -1,
       found: /matchmaking\s*game found/i.test(text),            // the Game Found modal is open
       cancelled: /match cancelled|not all players readied up/i.test(text), // ...and it says the match was cancelled
       placed: /placed back in the queue/i.test(text),   // the toast: "Somebody didn't ready up in time ... You have been placed back in the queue."
@@ -492,7 +491,7 @@ function runTick() {
     return;
   }
 
-  // Game Found modal with no Ready Up button: you already readied and the others are still deciding (the site keeps "Cancel Search" behind it)
+  // Game Found modal with no Ready Up button: you already readied and the others are still deciding (the site keeps "Searching for a match" behind it)
   if (snap.found && !snap.cancelled) {
     joinDeadline = null;
     updateHUDStatus('WAITING ON PLAYERS');
@@ -507,17 +506,10 @@ function runTick() {
     return;
   }
 
-  // Holding off after the toast (ends early the moment "Cancel Search" shows)
+  // Holding off after the toast (ends early the moment "Searching for a match" shows)
   if (Date.now() < requeueUntil) {
     joinDeadline = null;
     updateHUDStatus('REQUEUEING');
-    return;
-  }
-
-  // The Play hub lists many queues: never auto-click Play there
-  if (/^\/play(\/|$)/.test(window.location.pathname)) {
-    joinDeadline = null;
-    updateHUDStatus('PLAY HUB');
     return;
   }
 
