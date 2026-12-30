@@ -710,9 +710,9 @@ if (document.readyState === 'loading') {
   const fontPx = (n) => parseFloat(getComputedStyle(n.parentElement).fontSize) || 0;
   const bigNums = (nodes) => nodes.filter((n) => isNum(n) && fontPx(n) >= SCORE_PX);
 
-  // The match header: the smallest block around "Start date" that holds the score, or the "vs" that stands in for it
+  // The match header: the smallest block around the "5vs5" format label that holds the score, or the "vs" that stands in for it
   function findHeader() {
-    const start = textNodes(document.body).find((n) => n.nodeValue.toLowerCase().includes('start date'));
+    const start = textNodes(document.body).find((n) => /^\d\s*vs\s*\d$/i.test(n.nodeValue.trim()));
     let el = start && start.parentElement;
     for (let i = 0; el && el !== document.body && i < 8; i++, el = el.parentElement) {
       const nodes = textNodes(el);
@@ -740,7 +740,7 @@ if (document.readyState === 'loading') {
   }
 
   // The big header score: the two number nodes with a big font (the small ones are Elo gain/loss)
-  function updateHeader(first, second, flashFirst, flashSecond, mapName) {
+  function updateHeader(first, second, flashFirst, flashSecond) {
     const header = findHeader();
     if (!header) return null;
     let nodes = textNodes(header);
@@ -757,10 +757,6 @@ if (document.readyState === 'loading') {
     setText(big[1], second);
     if (flashFirst) flashNode(big[0]);
     if (flashSecond) flashNode(big[1]);
-    // "LIVE" becomes "LIVE · MAPNAME", like the site draws it after a refresh
-    const tag = mapName && nodes.find((n) => /^live(\s*\u00b7.*)?$/i.test(n.nodeValue.trim()));
-    const want = tag && `LIVE \u00b7 ${String(mapName).toUpperCase()}`;
-    if (tag && tag.nodeValue.trim() !== want) tag.nodeValue = want;
     return header;
   }
 
@@ -828,8 +824,7 @@ if (document.readyState === 'loading') {
       const header = updateHeader(
         live.firstScore, live.secondScore,
         moved && prevLive && prevLive.a !== live.firstScore,
-        moved && prevLive && prevLive.b !== live.secondScore,
-        live.map && live.map.name
+        moved && prevLive && prevLive.b !== live.secondScore
       );
       for (const m of scored) updateMapCard(m.map.name, m.firstScore, m.secondScore, header, moved);
       prevLive = { a: live.firstScore, b: live.secondScore };
