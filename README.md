@@ -1,54 +1,64 @@
-# FPSChallenge Fast Auto-Queue & Ready
+# FPSChallenge Auto-Queue & Ready
 
-A small Chrome extension for [fpschallenge.eu](https://fpschallenge.eu) that clicks **Play** and **Ready Up** for you. Its whole interface is the **Edge Line**: a thin status strip across the top of the page.
+A small Chrome extension for [FPSChallenge](https://fpschallenge.eu) that readies you up and puts you back in the queue when your match ends.
 
 ## Features
 
-- **Auto-queue:** clicks Play until you're in the queue.
-- **Auto-ready:** Instant, at 10s left, or Manual.
-- **Join timeout:** stops after 1, 2 or 5 minutes without getting into the queue (or never).
-- **Safety pauses:** stops if you're banned or you leave the queue.
-- **Requeue wait:** holds off for 30s when someone else fails to ready up.
-- **One tab clicks:** with several tabs open, only one clicks Play.
-- **Live score:** updates the score on match pages and shows the round split on the line.
-- **No dependencies:** plain JavaScript, no build step.
+- **Auto Ready Up:** instantly, at 10 seconds, or manually.
+- **Auto Rejoin Queue:** clicks **Rejoin Queue** once when *your* match ends. Other players' matches and old results are ignored.
+- **Live match score:** keeps the score on the match page up to date, checking every second once a team reaches 12.
+- **One-button control:** a button beside the chat and bell icons, styled like the site.
+- **Safety stop:** turns itself off if the site says you are banned from queues.
+
+It does **not** click **Find a match**. You join the first queue yourself.
 
 ## Install
 
-1. Download or clone this repository.
+1. Download or clone this repository:
+   ```bash
+   git clone https://github.com/AbdulM0iZ-2004/fps_Auto_Queue.git
+   ```
 2. Open `chrome://extensions`.
 3. Turn on **Developer mode**.
-4. Click **Load unpacked** and select the folder containing `manifest.json`.
-5. Open or refresh fpschallenge.eu.
+4. Click **Load unpacked** and select the project folder.
+5. Refresh FPSChallenge.
 
-## Controls
+## Usage
 
 | Action | Result |
 |---|---|
-| Click the label | Start / stop or resume. When it shows **READY UP!**, readies you up |
-| `Alt+Q` | Start / stop |
-| Right-click the label, or hover and click ⚙ | Ready mode and join timeout |
-| `Esc` or click outside | Close the menu |
+| Click the button, or press `Alt+Q` | Turn the bot on or off |
+| Right-click the button | Choose **Instant**, **At 10s** or **Manual** ready |
+| Click the red **READY UP!** button (Manual mode) | Ready up |
 
-## Line colors
-
-| Color | Meaning |
+| Button | Meaning |
 |---|---|
-| Grey | Off, standby or another tab is in charge |
-| Amber | Joining, or waiting to ready at 10s |
-| Blue | In queue or requeueing |
-| Red | Ready up yourself, or paused for a problem |
-| Green | Readied, waiting or finished |
-| Purple | Match setup or in match |
-| Blue / orange split | Round score of the first and second team |
+| Teal, **Auto** | On, readies instantly |
+| Teal, **At 10s** | On, readies at 10 seconds |
+| Small teal square | On, manual ready |
+| Small dark square | Off |
+| Red | Ready up now, or banned |
+
+## How it knows it's your match
+
+It reads your profile link from the sidebar avatar and looks for the same link in the players of a live match. Keep that match tab open until the match ends. If you first open a match after it has finished, click **Rejoin Queue** yourself.
+
+## Good to know
+
+- Chrome slows down hidden tabs, so actions can be delayed while you are in game.
+- The extension depends on the site's layout and text. A site update can break it.
+- Check the site's rules on automation before using it. Use it at your own risk.
 
 ## Privacy
 
-The only permission is `storage`, used to save your settings. The extension requests match scores from fpschallenge.eu using your signed-in session and sends nothing to other servers.
+Settings are saved in Chrome's storage. Your profile link and the current match number are saved in the site's browser storage. The extension only requests data from FPSChallenge.
 
-## Disclaimer
+## Files
 
-This is an unofficial project, not affiliated with FPSChallenge. Check the site's rules before using automation; you use it at your own risk.
+| File | Purpose |
+|---|---|
+| `manifest.json` | Extension setup (Manifest V3) |
+| `content.js` | All the logic and the button |
 
 ## Author
 
